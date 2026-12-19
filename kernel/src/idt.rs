@@ -57,6 +57,7 @@ static mut IDT: [IdtEntry; 256] = [IdtEntry::missing(); 256];
 
 extern "C" {
     fn isr_stub_0();
+    fn isr_stub_2();
     fn isr_stub_6();
     fn isr_stub_8();
     fn isr_stub_13();
@@ -73,6 +74,35 @@ global_asm!(
         push 0
         push 0
         jmp isr_common
+
+    .global isr_stub_2
+    isr_stub_2:
+        push rax
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        push rbx
+        lea rdi, [rsp + 80] // Ponteiro para o frame de hardware [RIP, CS, RFLAGS, RSP, SS]
+        mov rbx, rsp
+        and rsp, -16
+        call tao_metal_nmi_handler
+        mov rsp, rbx
+        pop rbx
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rax
+        iretq
 
     .global isr_stub_6
     isr_stub_6:
@@ -189,6 +219,20 @@ global_asm!(
     "#
 );
 
+#[repr(C)]
+pub struct NmiHardwareFrame {
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+#[no_mangle]
+pub extern "C" fn tao_metal_nmi_handler(frame: &mut NmiHardwareFrame) {
+    crate::watchdog::on_nmi(frame);
+}
+
 #[no_mangle]
 pub extern "C" fn tao_metal_lapic_timer_handler() {
     crate::workqueue::on_lapic_tick();
@@ -234,6 +278,7 @@ pub fn init() {
     unsafe {
         let idt_ptr = core::ptr::addr_of_mut!(IDT) as *mut IdtEntry;
         (*idt_ptr.add(0)).set_handler(isr_stub_0 as *const () as u64);
+        (*idt_ptr.add(2)).set_handler(isr_stub_2 as *const () as u64); // Vetor 2 = NMI (Non-Maskable Interrupt)
         (*idt_ptr.add(6)).set_handler(isr_stub_6 as *const () as u64);
         (*idt_ptr.add(8)).set_handler(isr_stub_8 as *const () as u64);
         (*idt_ptr.add(13)).set_handler(isr_stub_13 as *const () as u64);

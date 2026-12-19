@@ -73,3 +73,6 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 
 18. **[Etapa 18 — Hypervisor Bare-Metal Nativo (`Intel VT-x / VMX`)](etapa-18-hypervisor-vmx.md)**
    - Inicialização de `VMXON`, `VMCS` 64-bits, `VMLAUNCH` e captura de `VMExit` (`VMCALL`) direto no silício sem Linux/KVM (`vmx`).
+
+19. **[Etapa 19 — *Watchdog* via NMI e Auto-Cura de Núcleos Travados](etapa-19-watchdog-nmi-autocura.md)**
+   - Resgate de núcleo travado com `cli; loop {}` usando NMI IPI (vetor 2) e recuperação de `RIP`/`RSP` via `iretq` (`nmi`).

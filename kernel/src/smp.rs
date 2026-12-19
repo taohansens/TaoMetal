@@ -13,6 +13,15 @@ const TRAMPOLINE_GDT: usize = 0x8230;
 
 static AP_ACK: AtomicBool = AtomicBool::new(false);
 static ACTIVE_CPUS: AtomicUsize = AtomicUsize::new(1); // BSP já está ativo (= 1)
+static mut AP_STACK_TOPS: [u64; 16] = [0; 16];
+
+pub fn get_ap_stack_top(apic_id: usize) -> u64 {
+    if apic_id < 16 {
+        unsafe { (*core::ptr::addr_of!(AP_STACK_TOPS))[apic_id] }
+    } else {
+        0
+    }
+}
 
 extern "C" {
     fn ap_trampoline_start();
@@ -111,9 +120,22 @@ pub extern "C" fn ap_main(apic_id: u64) -> ! {
 
     // Habilita interrupções (Timer Tickless + Wake IPI) e processa fila paralela / SQPOLL sob demanda
     unsafe { asm!("sti"); }
+    ap_idle_loop(apic_id as usize);
+}
+
+/// Ponto de entrada de recuperação após Auto-Cura por NMI (retorna o núcleo limpo para o pool!)
+#[no_mangle]
+pub extern "C" fn ap_recovery_entry() -> ! {
+    let apic_id = crate::apic::current_apic_id();
+    crate::watchdog::mark_healed();
+    ap_idle_loop(apic_id);
+}
+
+fn ap_idle_loop(apic_id: usize) -> ! {
     loop {
-        crate::workqueue::worker_poll(apic_id as usize);
-        crate::uring::sqpoll_service_poll(apic_id as usize);
+        crate::workqueue::worker_poll(apic_id);
+        crate::uring::sqpoll_service_poll(apic_id);
+        crate::watchdog::check_hang_injection(apic_id);
         unsafe { asm!("hlt"); }
     }
 }
@@ -193,6 +215,9 @@ pub fn boot_all_cores(acpi: &AcpiInfo) -> usize {
                 }
             }
             let ap_stack_top = stack_base + 4 * 4096;
+            if (core.apic_id as usize) < 16 {
+                (*core::ptr::addr_of_mut!(AP_STACK_TOPS))[core.apic_id as usize] = ap_stack_top;
+            }
 
             core::ptr::write_volatile(TRAMPOLINE_DATA_STACK as *mut u64, ap_stack_top);
             core::ptr::write_volatile(TRAMPOLINE_DATA_APIC_ID as *mut u64, core.apic_id as u64);

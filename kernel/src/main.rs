@@ -20,6 +20,7 @@ mod smp;
 mod tsc;
 mod uring;
 mod vmx;
+mod watchdog;
 mod workqueue;
 
 use alloc::boxed::Box;
@@ -144,7 +145,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -161,8 +162,39 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, PMU, SIP, VMX, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, PMU, SIP, VMX, NMI, CLEAR, REBOOT");
                             });
+                        }
+                        "nmi" => {
+                            let target = acpi_info
+                                .as_ref()
+                                .and_then(|a| a.cores.last().map(|c| c.apic_id as usize))
+                                .unwrap_or(0);
+                            if target == apic::current_apic_id() || cpus_online <= 1 {
+                                fb::with_console(|c| {
+                                    c.set_fg(0x00FACC15);
+                                    let _ = writeln!(c, "[NMI] PRECISA DE >= 2 NUCLEOS ATIVOS PARA RESGATAR AP.");
+                                });
+                            } else {
+                                fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[WATCHDOG] TRAVANDO NUCLEO {} COM CLI + LOOP INFINITO...", target);
+                                });
+                                let r = watchdog::run_nmi_watchdog_demo(target);
+                                fb::with_console(|c| {
+                                    if r.healed {
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(
+                                            c,
+                                            "[NMI AUTO-CURA] NUCLEO {} RESGATADO DE RIP=0X{:X} EM {} US!",
+                                            r.target_apic, r.hang_rip, r.heal_us
+                                        );
+                                    } else {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[NMI] TIMEOUT AO AGUARDAR RECUPERACAO.");
+                                    }
+                                });
+                            }
                         }
                         "vmx" => {
                             match vmx::probe_and_launch_vm() {

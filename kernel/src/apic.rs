@@ -113,6 +113,13 @@ pub unsafe fn wake_all_aps() {
     lapic_write(base, 0x300, 0x000C_4022); // Shorthand=11 (All-Excluding-Self), Assert, Fixed, Vetor 0x22
 }
 
+/// Envia uma NMI (Non-Maskable Interrupt) para o núcleo alvo, capaz de interromper até `cli; loop {}`!
+pub unsafe fn send_nmi(target_apic_id: usize) {
+    let base = LAPIC_BASE.load(Ordering::Relaxed);
+    lapic_write(base, 0x310, (target_apic_id as u32) << 24);
+    lapic_write(base, 0x300, 0x0000_4400); // Delivery Mode = 100 (NMI), Assert
+}
+
 /// Retorna o APIC_ID do núcleo que está executando esta instrução.
 #[inline]
 pub fn current_apic_id() -> usize {
