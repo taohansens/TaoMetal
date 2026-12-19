@@ -67,3 +67,9 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 
 16. **[Etapa 16 — Telemetria de Silício (`CPUID`, PMU e L1 vs RAM)](etapa-16-telemetria-silicio-pmu.md)**
    - Identificação real da CPU, detecção de `VMX`/`AVX`/PMU, latência de L1 vs RAM e contadores de hardware (IPC, LLC Misses, Branch Misses).
+
+17. **[Etapa 17 — SIPs em Rust (`#![forbid(unsafe_code)]`) + Posse Zero-Copy](etapa-17-sips-rust-zero-copy.md)**
+   - Isolamento em tempo de compilação e transferência de posse de buffers de 1 MB sem cópia de memória (`sip`).
+
+18. **[Etapa 18 — Hypervisor Bare-Metal Nativo (`Intel VT-x / VMX`)](etapa-18-hypervisor-vmx.md)**
+   - Inicialização de `VMXON`, `VMCS` 64-bits, `VMLAUNCH` e captura de `VMExit` (`VMCALL`) direto no silício sem Linux/KVM (`vmx`).

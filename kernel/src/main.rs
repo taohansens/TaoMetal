@@ -15,9 +15,11 @@ mod mem;
 mod paging;
 mod pci;
 mod pmu;
+mod sip;
 mod smp;
 mod tsc;
 mod uring;
+mod vmx;
 mod workqueue;
 
 use alloc::boxed::Box;
@@ -142,7 +144,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'PMU', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -159,7 +161,47 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, PMU, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, PMU, SIP, VMX, CLEAR, REBOOT");
+                            });
+                        }
+                        "vmx" => {
+                            match vmx::probe_and_launch_vm() {
+                                vmx::VmxStatus::NotSupported => {
+                                    fb::with_console(|c| {
+                                        c.set_fg(0x00FACC15);
+                                        let _ = writeln!(c, "[VMX] CPU ATUAL NAO EXPOSE INTEL VT-X (VMX=NO).");
+                                        let _ = writeln!(c, "      RODE EM PC REAL INTEL OU QEMU COM KVM PARA VMLAUNCH.");
+                                    });
+                                }
+                                vmx::VmxStatus::BiosLocked => {
+                                    fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[VMX] INTEL VT-X BLOQUEADO PELA BIOS/UEFI (FEATURE_CONTROL).");
+                                    });
+                                }
+                                vmx::VmxStatus::Launched { exit_reason } => {
+                                    fb::with_console(|c| {
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(
+                                            c,
+                                            "[VMX] VMLAUNCH OK! MICROVM NATIVA EXECUTOU VMCALL (EXIT REASON={})",
+                                            exit_reason
+                                        );
+                                    });
+                                }
+                            }
+                        }
+                        "sip" => {
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(c, "TRANSFERENCIA DE 100X 1MB (COPIA POSIX VS SIP ZERO-COPY):");
+                            });
+                            let r = sip::run_sip_benchmark();
+                            fb::with_console(|c| {
+                                c.set_fg(0x00FACC15);
+                                let _ = writeln!(c, "  COPIA TRADICIONAL (100 MB): {} US", r.copy_us);
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(c, "  SIP RUST ZERO-COPY (0 B)  : {} US (CSUM=0X{:X})", r.zero_copy_us, r.checksum);
                             });
                         }
                         "pmu" => {

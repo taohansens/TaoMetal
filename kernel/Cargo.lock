@@ -45,4 +45,9 @@ version = "0.1.0"
 dependencies = [
  "linked_list_allocator",
  "tao_common",
+ "tao_sip_worker",
 ]
+
+[[package]]
+name = "tao_sip_worker"
+version = "0.1.0"
