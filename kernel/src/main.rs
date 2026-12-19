@@ -1,0 +1,270 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+#[macro_use]
+mod serial;
+mod acpi;
+mod fb;
+mod gdt;
+mod idt;
+mod keyboard;
+mod mem;
+mod paging;
+mod pci;
+mod smp;
+mod tsc;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use core::arch::asm;
+use core::fmt::Write;
+use core::panic::PanicInfo;
+use tao_common::{BootInfo, TAO_BOOT_MAGIC};
+
+fn print_pci_devices() {
+    let devs = pci::scan_bus();
+    serial_println!("[TaoOS PCI] {} dispositivos encontrados:", devs.len());
+    fb::with_console(|c| {
+        c.set_fg(0x0038BDF8);
+        let _ = writeln!(c, "\nBARRAMENTO PCI ({} DISPOSITIVOS):", devs.len());
+        c.set_fg(0x00E2E8F0);
+        for d in &devs {
+            serial_println!(
+                "  {:02x}:{:02x}.{} [{:04x}:{:04x}] {}",
+                d.bus, d.dev, d.func, d.vendor_id, d.device_id, d.class_name()
+            );
+            let _ = writeln!(
+                c,
+                "  {:02X}:{:02X}.{} [{:04X}:{:04X}] {}",
+                d.bus, d.dev, d.func, d.vendor_id, d.device_id, d.class_name()
+            );
+        }
+    });
+}
+
+fn print_prompt() {
+    fb::with_console(|c| {
+        c.set_fg(0x004ADE80);
+        let _ = write!(c, "\nTAO> ");
+        c.set_fg(0x00E2E8F0);
+    });
+}
+
+#[no_mangle]
+#[link_section = ".text.boot"]
+pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
+    serial_println!("\n[TaoOS Metal] Kernel 64-bits assumiu o controle do hardware!");
+
+    if boot_info_ptr.is_null() {
+        loop { unsafe { asm!("hlt"); } }
+    }
+    let info = unsafe { &*boot_info_ptr };
+    if info.magic != TAO_BOOT_MAGIC {
+        loop { unsafe { asm!("hlt"); } }
+    }
+
+    fb::init_global(info.framebuffer);
+    gdt::init(info.kernel_stack_top);
+    idt::init();
+    let mem_summary = mem::init(info);
+    let paging_summary = paging::init(info);
+    tsc::calibrate();
+
+    // Remapeia PIC e habilita teclado PS/2 (IRQ1)
+    keyboard::init_pic_and_keyboard();
+
+    // Faz parsing das tabelas ACPI (RSDP -> XSDT/RSDT -> MADT) para descobrir CPUs e APICs
+    let acpi_info = acpi::parse(info.rsdp_addr);
+    let cpu_total = acpi_info.as_ref().map(|a| a.cores.len()).unwrap_or(1);
+
+    // Acorda todos os núcleos secundários (APs) via LAPIC INIT + SIPI!
+    let cpus_online = if let Some(ref a) = acpi_info {
+        smp::boot_all_cores(a)
+    } else {
+        1
+    };
+
+    let ram_mb = info.usable_ram_bytes / (1024 * 1024);
+    fb::with_console(|console| {
+        console.set_fg(0x0038BDF8);
+        let _ = writeln!(console, "==========================================");
+        let _ = writeln!(console, "   TAOOS BARE-METAL X86_64 (RING 0)       ");
+        let _ = writeln!(console, "==========================================");
+
+        console.set_fg(0x004ADE80);
+        let _ = writeln!(
+            console,
+            "[OK] GDT/IDT/HEAP({}MB)/BITMAP({}B, {} FRAMES)",
+            mem_summary.heap_size / (1024 * 1024),
+            mem_summary.bitmap_bytes,
+            mem_summary.total_free_frames
+        );
+        let _ = writeln!(
+            console,
+            "[OK] SMP MULTI-CORE: {}/{} NUCLEOS | CPU: {} MHZ",
+            cpus_online,
+            cpu_total,
+            tsc::mhz()
+        );
+        let _ = writeln!(
+            console,
+            "[OK] PAGINACAO PROPRIA (CR3=0X{:X}, {}GB 2MB-HUGE, PAT-WC={})",
+            paging_summary.pml4_phys,
+            paging_summary.mapped_gb,
+            if paging_summary.wc_enabled { "ON" } else { "OFF" }
+        );
+        console.set_fg(0x00E2E8F0);
+        let _ = writeln!(
+            console,
+            "GOP: {}X{} | RAM: {} MB",
+            info.framebuffer.width, info.framebuffer.height, ram_mb
+        );
+    });
+
+    print_pci_devices();
+
+    fb::with_console(|c| {
+        c.set_fg(0x00FACC15); // Amarelo
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'CLEAR' OU 'REBOOT'");
+    });
+    print_prompt();
+
+    // Habilita interrupções de hardware (IRQ1 Teclado)!
+    unsafe { asm!("sti"); }
+
+    let mut cmd = String::new();
+    loop {
+        if let Some(ch) = keyboard::pop_char() {
+            match ch {
+                b'\n' => {
+                    fb::with_console(|c| { let _ = writeln!(c); });
+                    let trimmed = cmd.trim();
+                    match trimmed {
+                        "help" => {
+                            fb::with_console(|c| {
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, CLEAR, REBOOT");
+                            });
+                        }
+                        "bench" => {
+                            let t0 = tsc::read_tsc();
+                            for _ in 0..1000 {
+                                if let Some(f) = mem::alloc_frame() {
+                                    mem::free_frame(f);
+                                }
+                            }
+                            let t_frame = tsc::read_tsc().saturating_sub(t0);
+
+                            let t1 = tsc::read_tsc();
+                            for i in 0..1000u64 {
+                                let b = Box::new(i);
+                                core::hint::black_box(&*b);
+                            }
+                            let t_heap = tsc::read_tsc().saturating_sub(t1);
+
+                            let t2 = tsc::read_tsc();
+                            fb::with_console(|c| c.clear());
+                            let t_fb = tsc::read_tsc().saturating_sub(t2);
+
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(c, "BENCHMARK HARDWARE (TSC {} MHZ):", tsc::mhz());
+                                c.set_fg(0x00E2E8F0);
+                                let _ = writeln!(
+                                    c,
+                                    "  1000X FRAME ALLOC+FREE : {} US ({} NS/OP)",
+                                    tsc::cycles_to_us(t_frame),
+                                    tsc::cycles_to_ns(t_frame) / 1000
+                                );
+                                let _ = writeln!(
+                                    c,
+                                    "  1000X HEAP BOX ALLOC+FREE: {} US ({} NS/OP)",
+                                    tsc::cycles_to_us(t_heap),
+                                    tsc::cycles_to_ns(t_heap) / 1000
+                                );
+                                let _ = writeln!(
+                                    c,
+                                    "  FRAMEBUFFER CLEAR (4MB)  : {} US",
+                                    tsc::cycles_to_us(t_fb)
+                                );
+                            });
+                        }
+                        "pci" => print_pci_devices(),
+                        "cpu" => {
+                            fb::with_console(|c| {
+                                if let Some(ref a) = acpi_info {
+                                    c.set_fg(0x0038BDF8);
+                                    let _ = writeln!(
+                                        c,
+                                        "ACPI REV {} | LAPIC: 0X{:X} | ATIVOS: {}",
+                                        a.revision, a.local_apic_addr, smp::active_cpus()
+                                    );
+                                    c.set_fg(0x00E2E8F0);
+                                    for core in &a.cores {
+                                        let _ = writeln!(
+                                            c,
+                                            "  CPU PROC_ID={} APIC_ID={}",
+                                            core.processor_id, core.apic_id
+                                        );
+                                    }
+                                } else {
+                                    let _ = writeln!(c, "ACPI MADT NAO ENCONTRADA");
+                                }
+                            });
+                        }
+                        "mem" => {
+                            fb::with_console(|c| {
+                                let _ = writeln!(
+                                    c,
+                                    "HEAP: 0X{:X} ({} MB) | FRAMES 4KB LIVRES: {}",
+                                    mem_summary.heap_start,
+                                    mem_summary.heap_size / (1024 * 1024),
+                                    mem::free_frames_count()
+                                );
+                            });
+                        }
+                        "clear" => fb::with_console(|c| c.clear()),
+                        "reboot" => keyboard::reboot_system(),
+                        "" => {}
+                        _ => {
+                            fb::with_console(|c| {
+                                c.set_fg(0x00F87171);
+                                let _ = writeln!(c, "COMANDO DESCONHECIDO: {}", trimmed);
+                            });
+                        }
+                    }
+                    cmd.clear();
+                    print_prompt();
+                }
+                0x08 => {
+                    if !cmd.is_empty() {
+                        cmd.pop();
+                        fb::with_console(|c| c.write_char(0x08));
+                    }
+                }
+                byte => {
+                    if cmd.len() < 60 {
+                        cmd.push(byte as char);
+                        fb::with_console(|c| c.write_char(byte));
+                    }
+                }
+            }
+        } else {
+            // Dorme em 0% de CPU até a próxima interrupção de teclado!
+            unsafe { asm!("hlt"); }
+        }
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    serial_println!("[TaoOS Metal PANIC] {}", info);
+    fb::with_console(|c| {
+        c.set_fg(0x00F87171);
+        let _ = writeln!(c, "\n[PANIC] {}", info);
+    });
+    loop {
+        unsafe { asm!("hlt"); }
+    }
+}

@@ -1,0 +1,13 @@
+# Rust build artifacts
+**/target/
+**/*.rs.bk
+
+# Generated disk images and EFI binaries
+*.img
+*.efi
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
