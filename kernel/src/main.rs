@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![cfg_attr(feature = "ci-autotest", allow(dead_code))]
 
 extern crate alloc;
 
@@ -16,8 +17,8 @@ use ::core::fmt::Write;
 use ::core::panic::PanicInfo;
 use tao_common::{BootInfo, TAO_BOOT_MAGIC};
 
-use crate::arch::{acpi, apic, gdt, idt, paging, smp, tsc};
-use crate::core::{mem, uring};
+use crate::arch::{acpi, apic, gdt, idt, paging, security, smp, tsc};
+use crate::core::{mem, selftest, uring};
 use crate::drivers::{ahci, e1000, fb, keyboard, nvme};
 
 #[no_mangle]
@@ -40,6 +41,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
     let mem_summary = mem::init(info);
     let paging_summary = paging::init(info, mem_summary.heap_start, mem_summary.heap_size);
     tsc::calibrate();
+    let sec_report = security::init();
     uring::init_syscalls();
 
     // 2. ACPI, LAPIC+IOAPIC Tickless e SMP Multi-Core
@@ -102,6 +104,15 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
             console,
             "[OK] ENGINES: HOTPATCH, CFD, COW-#PF, SQPOLL, NMI-HEAL, GOVERNOR"
         );
+        let _ = writeln!(
+            console,
+            "[OK] SECURITY: SMEP={} SMAP={} UMIP={} WP={} NXE={}",
+            if sec_report.smep { "ON" } else { "OFF" },
+            if sec_report.smap { "ON" } else { "OFF" },
+            if sec_report.umip { "ON" } else { "OFF" },
+            if sec_report.wp { "ON" } else { "OFF" },
+            if sec_report.nxe { "ON" } else { "OFF" }
+        );
         if let Some(nv) = nvme_info {
             let cap_mb = (nv.total_sectors * (nv.sector_size as u64)) / (1024 * 1024);
             let _ = writeln!(console, "[OK] NVME SSD: {} ({} MB, {}B/SETOR)", nv.model, cap_mb, nv.sector_size);
@@ -127,8 +138,23 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
         let _ = writeln!(console, "GOP: {}X{} | RAM: {} MB", info.framebuffer.width, info.framebuffer.height, ram_mb);
     });
 
-    shell::print_pci_devices();
-    shell::run(&acpi_info, cpus_online, &mem_summary, ram_mb);
+    #[cfg(feature = "ci-autotest")]
+    {
+        unsafe { asm!("sti"); }
+        let res = selftest::run_all();
+        let code: u8 = if res.passed == res.total { 0x10 } else { 0x11 };
+        unsafe {
+            asm!("out dx, al", in("dx") 0xF4u16, in("al") code, options(nomem, nostack));
+        }
+        loop { unsafe { asm!("hlt"); } }
+    }
+
+    #[cfg(not(feature = "ci-autotest"))]
+    {
+        let _ = &selftest::run_all;
+        shell::print_pci_devices();
+        shell::run(&acpi_info, cpus_online, &mem_summary, ram_mb);
+    }
 }
 
 #[panic_handler]

@@ -81,22 +81,25 @@ fn arp_resolve(our_mac: [u8; 6], target_ip: [u8; 4]) -> Option<[u8; 6]> {
     pkt[32..38].copy_from_slice(&[0; 6]);
     pkt[38..42].copy_from_slice(&target_ip);
 
-    if !e1000::send_packet(&pkt) {
-        return None;
-    }
+    for _attempt in 0..3 {
+        if !e1000::send_packet(&pkt) {
+            return None;
+        }
 
-    let mut rx = [0u8; 1600];
-    for _ in 0..5_000_000 {
-        if let Some(len) = e1000::recv_packet(&mut rx) {
-            if len >= 42 && rx[12] == 0x08 && rx[13] == 0x06 && rx[20] == 0 && rx[21] == 2 {
-                if rx[28..32] == target_ip {
-                    let mut mac = [0u8; 6];
-                    mac.copy_from_slice(&rx[22..28]);
-                    return Some(mac);
+        let t0 = tsc::read_tsc();
+        let mut rx = [0u8; 1600];
+        while tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t0)) < 500_000 {
+            if let Some(len) = e1000::recv_packet(&mut rx) {
+                if len >= 42 && rx[12] == 0x08 && rx[13] == 0x06 && rx[20] == 0 && rx[21] == 2 {
+                    if rx[28..32] == target_ip {
+                        let mut mac = [0u8; 6];
+                        mac.copy_from_slice(&rx[22..28]);
+                        return Some(mac);
+                    }
                 }
             }
+            core::hint::spin_loop();
         }
-        core::hint::spin_loop();
     }
     None
 }

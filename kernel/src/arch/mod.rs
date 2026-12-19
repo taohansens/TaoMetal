@@ -5,6 +5,7 @@ pub mod gdt;
 pub mod idt;
 pub mod paging;
 pub mod pmu;
+pub mod security;
 pub mod smp;
 pub mod tsc;
 pub mod vmx;

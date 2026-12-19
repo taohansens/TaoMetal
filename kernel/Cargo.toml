@@ -3,6 +3,9 @@ name = "tao_kernel"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+ci-autotest = []
+
 [dependencies]
 tao_common = { path = "../common" }
 linked_list_allocator = "0.10.5"

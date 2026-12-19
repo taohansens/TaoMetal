@@ -3,8 +3,7 @@
 use crate::drivers::fb; 
 use crate::core::mem; 
 use crate::net::stack as net; 
-use crate::arch::paging; 
-use crate::arch::tsc; 
+use crate::arch::{paging, security, tsc}; 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -187,7 +186,7 @@ global_asm!(
 );
 
 /// Valida ponteiros vindos de Ring 3 para impedir vazamento de memória do Kernel.
-fn is_valid_user_range(ptr: u64, len: u64) -> bool {
+pub fn is_valid_user_range(ptr: u64, len: u64) -> bool {
     if len == 0 || len > 4096 {
         return false;
     }
@@ -209,7 +208,9 @@ pub extern "C" fn tao_metal_syscall(num: u64, arg1: u64, arg2: u64) -> u64 {
             let n = (arg2 as usize).min(256);
             let mut kbuf = [0u8; 256];
             unsafe {
+                security::begin_user_access();
                 core::ptr::copy_nonoverlapping(arg1 as *const u8, kbuf.as_mut_ptr(), n);
+                security::end_user_access();
             }
             if let Ok(s) = core::str::from_utf8(&kbuf[..n]) {
                 serial_println!("[Ring3 stdout] {}", s.trim_end());
@@ -236,7 +237,9 @@ pub extern "C" fn tao_metal_syscall(num: u64, arg1: u64, arg2: u64) -> u64 {
             unsafe { asm!("cli"); }
             if n > 0 {
                 unsafe {
+                    security::begin_user_access();
                     core::ptr::copy_nonoverlapping(kbuf.as_ptr(), arg1 as *mut u8, n);
+                    security::end_user_access();
                 }
             }
             n as u64
@@ -249,7 +252,9 @@ pub extern "C" fn tao_metal_syscall(num: u64, arg1: u64, arg2: u64) -> u64 {
             let n = (arg2 as usize).min(512);
             let mut kbuf = [0u8; 512];
             unsafe {
+                security::begin_user_access();
                 core::ptr::copy_nonoverlapping(arg1 as *const u8, kbuf.as_mut_ptr(), n);
+                security::end_user_access();
             }
             if net::tcp_reply_and_close(&kbuf[..n]) { n as u64 } else { u64::MAX }
         }

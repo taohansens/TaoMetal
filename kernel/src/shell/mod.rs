@@ -1,5 +1,5 @@
-use crate::arch::{acpi, entropy, pmu, smp, tsc, vmx};
-use crate::core::{mem, sched, uring, workqueue};
+use crate::arch::{acpi, entropy, pmu, security, smp, tsc, vmx};
+use crate::core::{mem, sched, selftest, uring, workqueue};
 use crate::drivers::{ahci, fb, keyboard, nvme, pci};
 use crate::fs::{mmapfs, storage, taofs, typedfs};
 use crate::net::{stack as net, tls};
@@ -46,7 +46,7 @@ pub fn run(
         c.set_fg(0x00FACC15);
         let _ = writeln!(
             c,
-            "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'DNS', 'CURL', 'HTTPS', 'RTC', 'RING3', 'INSTALL', 'RUN', 'MT', 'CLEAR', 'REBOOT'"
+            "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'DNS', 'CURL', 'HTTPS', 'RTC', 'SEC', 'TEST', 'RING3', 'INSTALL', 'RUN', 'MT', 'CLEAR', 'REBOOT'"
         );
     });
     print_prompt();
@@ -63,8 +63,27 @@ pub fn run(
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS, MMAP, TYPED, PING, DNS, CURL, HTTPS <HOST>, RTC, RING3, INSTALL, RUN, MT, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS, MMAP, TYPED, PING, DNS, CURL, HTTPS, RTC, SEC, TEST, RING3, INSTALL, RUN, MT, CLEAR, REBOOT");
                             });
+                        }
+                        "sec" => {
+                            let s = security::audit();
+                            fb::with_console(|c| {
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "[SECURITY] SMEP={} | SMAP={} | UMIP={} | WP={} | NXE={} | RDRAND={}",
+                                    if s.smep { "ON" } else { "OFF" },
+                                    if s.smap { "ON" } else { "OFF" },
+                                    if s.umip { "ON" } else { "OFF" },
+                                    if s.wp { "ON" } else { "OFF" },
+                                    if s.nxe { "ON" } else { "OFF" },
+                                    if s.rdrand { "ON" } else { "OFF" }
+                                );
+                            });
+                        }
+                        "test" => {
+                            let _ = selftest::run_all();
                         }
                         "mt" => {
                             let switches = sched::run_preemptive_multitask();

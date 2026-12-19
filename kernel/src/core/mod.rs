@@ -4,6 +4,7 @@ pub mod governor;
 pub mod hotpatch;
 pub mod mem;
 pub mod sched;
+pub mod selftest;
 pub mod uring;
 pub mod watchdog;
 pub mod workqueue;
