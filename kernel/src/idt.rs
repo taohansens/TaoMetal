@@ -61,7 +61,9 @@ extern "C" {
     fn isr_stub_8();
     fn isr_stub_13();
     fn isr_stub_14();
+    fn irq_stub_0();
     fn irq_stub_1();
+    fn irq_stub_wake();
 }
 
 global_asm!(
@@ -101,6 +103,34 @@ global_asm!(
         hlt
         jmp 1b
 
+    .global irq_stub_0
+    irq_stub_0:
+        push rax
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        push rbx
+        mov rbx, rsp
+        and rsp, -16
+        call tao_metal_lapic_timer_handler
+        mov rsp, rbx
+        pop rbx
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rax
+        iretq
+
     .global irq_stub_1
     irq_stub_1:
         push rax
@@ -128,12 +158,51 @@ global_asm!(
         pop rcx
         pop rax
         iretq
+
+    .global irq_stub_wake
+    irq_stub_wake:
+        push rax
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        push rbx
+        mov rbx, rsp
+        and rsp, -16
+        call tao_metal_wake_ipi_handler
+        mov rsp, rbx
+        pop rbx
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rax
+        iretq
     "#
 );
 
 #[no_mangle]
+pub extern "C" fn tao_metal_lapic_timer_handler() {
+    crate::workqueue::on_lapic_tick();
+    unsafe { crate::apic::send_eoi(); }
+}
+
+#[no_mangle]
 pub extern "C" fn tao_metal_irq1_handler() {
     crate::keyboard::on_irq1();
+}
+
+#[no_mangle]
+pub extern "C" fn tao_metal_wake_ipi_handler() {
+    unsafe { crate::apic::send_eoi(); }
 }
 
 #[no_mangle]
@@ -169,7 +238,9 @@ pub fn init() {
         (*idt_ptr.add(8)).set_handler(isr_stub_8 as *const () as u64);
         (*idt_ptr.add(13)).set_handler(isr_stub_13 as *const () as u64);
         (*idt_ptr.add(14)).set_handler(isr_stub_14 as *const () as u64);
-        (*idt_ptr.add(33)).set_handler(irq_stub_1 as *const () as u64); // Vetor 0x21 = IRQ1 Teclado PS/2
+        (*idt_ptr.add(32)).set_handler(irq_stub_0 as *const () as u64);    // Vetor 0x20 = LAPIC Timer por núcleo
+        (*idt_ptr.add(33)).set_handler(irq_stub_1 as *const () as u64);    // Vetor 0x21 = IRQ1 Teclado PS/2
+        (*idt_ptr.add(34)).set_handler(irq_stub_wake as *const () as u64); // Vetor 0x22 = IPI Wake Multi-Core
 
         let idtr = IdtDescriptor {
             limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,

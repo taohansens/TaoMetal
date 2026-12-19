@@ -1,13 +1,133 @@
 use alloc::vec;
 use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::sync::atomic::{AtomicBool, Ordering};
 use linked_list_allocator::LockedHeap;
 use tao_common::{BootInfo, MemoryRegion};
 
 pub const PAGE_SIZE: u64 = 4096;
 pub const KERNEL_HEAP_SIZE: u64 = 16 * 1024 * 1024; // 16 MB de Heap inicial
 
+static GLOBAL_HEAP: LockedHeap = LockedHeap::empty();
+static PER_CPU_READY: AtomicBool = AtomicBool::new(false);
+
+const MAX_CPUS: usize = 16;
+const SLAB_CLASSES: [usize; 3] = [64, 256, 1024];
+const MAX_CACHED_PER_CLASS: usize = 64;
+
+#[repr(C)]
+struct FreeNode {
+    next: *mut FreeNode,
+}
+
+/// Cache local por núcleo alinhado em 64 bytes (Cache Line) para eliminar False Sharing e contenção de Lock.
+#[repr(C, align(64))]
+#[derive(Copy, Clone)]
+struct PerCpuCache {
+    heads: [*mut FreeNode; 3],
+    counts: [usize; 3],
+}
+
+impl PerCpuCache {
+    const fn empty() -> Self {
+        Self {
+            heads: [core::ptr::null_mut(); 3],
+            counts: [0; 3],
+        }
+    }
+}
+
+static mut CPU_CACHES: [PerCpuCache; MAX_CPUS] = [PerCpuCache::empty(); MAX_CPUS];
+
+pub struct PerCpuAllocator;
+
+#[inline]
+fn class_index(layout: Layout) -> Option<usize> {
+    let size = layout.size().max(layout.align()).max(core::mem::size_of::<FreeNode>());
+    for (i, &c) in SLAB_CLASSES.iter().enumerate() {
+        if size <= c {
+            return Some(i);
+        }
+    }
+    None
+}
+
+unsafe impl GlobalAlloc for PerCpuAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if PER_CPU_READY.load(Ordering::Acquire) {
+            if let Some(cls) = class_index(layout) {
+                let cpu = crate::apic::current_apic_id();
+                if cpu < MAX_CPUS {
+                    // Desabilita IRQs apenas durante os 4 ciclos de pop na lista local deste núcleo
+                    let rflags: u64;
+                    core::arch::asm!("pushfq; pop {}; cli", out(reg) rflags, options(nomem));
+                    let cache = &mut (*core::ptr::addr_of_mut!(CPU_CACHES))[cpu];
+                    let node = cache.heads[cls];
+                    if !node.is_null() {
+                        cache.heads[cls] = (*node).next;
+                        cache.counts[cls] -= 1;
+                        if (rflags & 0x200) != 0 {
+                            core::arch::asm!("sti", options(nomem, nostack));
+                        }
+                        return node as *mut u8;
+                    }
+                    if (rflags & 0x200) != 0 {
+                        core::arch::asm!("sti", options(nomem, nostack));
+                    }
+                    // Cache vazio: aloca do tamanho da classe para poder reciclar no cache depois
+                    let block_layout = Layout::from_size_align_unchecked(SLAB_CLASSES[cls], SLAB_CLASSES[cls].min(64));
+                    return GLOBAL_HEAP.alloc(block_layout);
+                }
+            }
+        }
+        GLOBAL_HEAP.alloc(layout)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if PER_CPU_READY.load(Ordering::Acquire) {
+            if let Some(cls) = class_index(layout) {
+                let cpu = crate::apic::current_apic_id();
+                if cpu < MAX_CPUS {
+                    let rflags: u64;
+                    core::arch::asm!("pushfq; pop {}; cli", out(reg) rflags, options(nomem));
+                    let cache = &mut (*core::ptr::addr_of_mut!(CPU_CACHES))[cpu];
+                    if cache.counts[cls] < MAX_CACHED_PER_CLASS {
+                        let node = ptr as *mut FreeNode;
+                        (*node).next = cache.heads[cls];
+                        cache.heads[cls] = node;
+                        cache.counts[cls] += 1;
+                        if (rflags & 0x200) != 0 {
+                            core::arch::asm!("sti", options(nomem, nostack));
+                        }
+                        return;
+                    }
+                    if (rflags & 0x200) != 0 {
+                        core::arch::asm!("sti", options(nomem, nostack));
+                    }
+                    let block_layout = Layout::from_size_align_unchecked(SLAB_CLASSES[cls], SLAB_CLASSES[cls].min(64));
+                    GLOBAL_HEAP.dealloc(ptr, block_layout);
+                    return;
+                }
+            }
+        }
+        GLOBAL_HEAP.dealloc(ptr, layout);
+    }
+}
+
 #[global_allocator]
-static ALLOCATOR: LockedHeap = LockedHeap::empty();
+static ALLOCATOR: PerCpuAllocator = PerCpuAllocator;
+
+pub fn enable_per_cpu_cache(enabled: bool) {
+    PER_CPU_READY.store(enabled, Ordering::Release);
+}
+
+pub unsafe fn global_heap_alloc(layout: Layout) -> *mut u8 {
+    GLOBAL_HEAP.alloc(layout)
+}
+
+pub unsafe fn global_heap_dealloc(ptr: *mut u8, layout: Layout) {
+    GLOBAL_HEAP.dealloc(ptr, layout);
+}
 
 /// Bitmap Frame Allocator O(1): cada bit representa 1 página física de 4 KB (1 = livre, 0 = ocupada).
 /// Usa instrução de hardware `trailing_zeros` (TZCNT/BSF) para achar páginas livres em 1 ciclo.
@@ -51,7 +171,7 @@ pub fn init(info: &BootInfo) -> MemoryInitSummary {
     let heap_size = KERNEL_HEAP_SIZE.min(best_len / 2);
 
     unsafe {
-        ALLOCATOR.lock().init(heap_start as *mut u8, heap_size as usize);
+        GLOBAL_HEAP.lock().init(heap_start as *mut u8, heap_size as usize);
     }
 
     let consumed = (heap_start - regions[best_idx].start) + heap_size;

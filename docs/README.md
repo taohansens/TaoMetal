@@ -39,3 +39,11 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 
 9. **[Etapa 9 — Substituindo o PIC 8259 por LAPIC + IOAPIC (MMIO)](etapa-09-lapic-e-ioapic.md)**
    - Desativação do PIC legado, habilitação do LAPIC em todos os núcleos e roteamento de `IRQ1` no IOAPIC com EOI via MMIO.
+
+10. **[Etapa 10 — Timer LAPIC por Núcleo e Fila Paralela Lock-Free](etapa-10-lapic-timer-e-workqueue.md)**
+   - Timer periódico independente em cada núcleo (`CORE_TICKS`) e IPI `All-Excluding-Self` (`0x22`).
+   - Comando `smp` comparando 1 núcleo vs 4 núcleos em paralelo com fila atômica lock-free.
+
+11. **[Etapa 11 — Alocador Per-CPU Lock-Free (64B Cache-Line Aligned)](etapa-11-alocador-per-cpu.md)**
+   - Cache local de blocos (64B/256B/1024B) por núcleo sem contenção de lock global.
+   - Comando `alloc` comparando Lock Global vs Cache Per-CPU em paralelo.

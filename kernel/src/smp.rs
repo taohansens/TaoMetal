@@ -94,10 +94,13 @@ global_asm!(
 
 #[no_mangle]
 pub extern "C" fn ap_main(apic_id: u64) -> ! {
-    // Configura PAT Write-Combining e IDT do Kernel neste núcleo também
+    // Troca da GDT temporária do Trampoline para a GDT 64-bits do Kernel (CS = 0x08)!
+    crate::gdt::init_ap();
+    // Configura PAT Write-Combining, LAPIC, Timer próprio e IDT neste núcleo
     unsafe {
         crate::paging::setup_pat_wc();
         crate::apic::enable_local_apic();
+        crate::apic::init_local_timer(2_000_000);
     }
     crate::idt::init();
 
@@ -106,7 +109,10 @@ pub extern "C" fn ap_main(apic_id: u64) -> ! {
 
     AP_ACK.store(true, Ordering::Release);
 
+    // Habilita interrupções (Timer LAPIC + Wake IPI) e processa fila paralela sob demanda
+    unsafe { asm!("sti"); }
     loop {
+        crate::workqueue::worker_poll(apic_id as usize);
         unsafe { asm!("hlt"); }
     }
 }

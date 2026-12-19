@@ -102,3 +102,31 @@ pub fn init(kernel_stack_top: u64) {
         );
     }
 }
+
+/// Carrega a GDT 64-bits do Kernel nos núcleos secundários (APs) antes de habilitar interrupções.
+pub fn init_ap() {
+    unsafe {
+        let gdt_ptr = core::ptr::addr_of!(GDT) as u64;
+        let gdtr = GdtDescriptor {
+            limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16,
+            base: gdt_ptr,
+        };
+        asm!(
+            "lgdt [{gdtr}]",
+            "push 0x08",
+            "lea rax, [rip + 2f]",
+            "push rax",
+            "retfq",
+            "2:",
+            "mov ax, 0x10",
+            "mov ds, ax",
+            "mov es, ax",
+            "mov fs, ax",
+            "mov gs, ax",
+            "mov ss, ax",
+            gdtr = in(reg) &gdtr,
+            out("rax") _,
+            options(preserves_flags)
+        );
+    }
+}

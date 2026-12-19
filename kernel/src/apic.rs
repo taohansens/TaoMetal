@@ -90,6 +90,28 @@ pub fn init(acpi: &AcpiInfo) {
     }
 }
 
+/// Configura o Timer interno do Local APIC do núcleo atual em modo periódico (vetor 0x20).
+pub unsafe fn init_local_timer(initial_count: u32) {
+    let base = LAPIC_BASE.load(Ordering::Relaxed);
+    lapic_write(base, 0x3E0, 0x3);         // Divide Configuration = Divide by 16
+    lapic_write(base, 0x320, 0x20000 | 0x20); // LVT Timer: Periodic (bit 17) | Vetor 0x20
+    lapic_write(base, 0x380, initial_count);
+}
+
+/// Envia um IPI (All-Excluding-Self, vetor 0x22) para acordar todos os APs instantaneamente do `hlt`.
+pub unsafe fn wake_all_aps() {
+    let base = LAPIC_BASE.load(Ordering::Relaxed);
+    lapic_write(base, 0x310, 0);
+    lapic_write(base, 0x300, 0x000C_4022); // Shorthand=11 (All-Excluding-Self), Assert, Fixed, Vetor 0x22
+}
+
+/// Retorna o APIC_ID do núcleo que está executando esta instrução.
+#[inline]
+pub fn current_apic_id() -> usize {
+    let base = LAPIC_BASE.load(Ordering::Relaxed);
+    unsafe { (lapic_read(base, 0x20) >> 24) as usize }
+}
+
 /// Envia End-Of-Interrupt (EOI) direto via MMIO no LAPIC (nanossegundos, sem `outb` legado!).
 #[inline]
 pub unsafe fn send_eoi() {

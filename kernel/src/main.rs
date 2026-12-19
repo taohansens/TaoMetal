@@ -16,6 +16,7 @@ mod paging;
 mod pci;
 mod smp;
 mod tsc;
+mod workqueue;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -77,9 +78,11 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
     let acpi_info = acpi::parse(info.rsdp_addr);
     let cpu_total = acpi_info.as_ref().map(|a| a.cores.len()).unwrap_or(1);
 
-    // Substitui o PIC 8259 legado por LAPIC + IOAPIC (MMIO direto) e prepara teclado PS/2
+    // Substitui o PIC 8259 legado por LAPIC + IOAPIC (MMIO direto) e liga Timer LAPIC no BSP
     if let Some(ref a) = acpi_info {
         apic::init(a);
+        unsafe { apic::init_local_timer(2_000_000); }
+        mem::enable_per_cpu_cache(true);
     }
     keyboard::init_ps2();
 
@@ -132,7 +135,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'CLEAR' OU 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'CLEAR' OU 'REBOOT'");
     });
     print_prompt();
 
@@ -149,7 +152,55 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, CLEAR, REBOOT");
+                            });
+                        }
+                        "alloc" => {
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(c, "BENCHMARK DE CONTENCAO MULTI-CORE (4000 ALOCACOES EM {} NUCLEOS):", cpus_online);
+                            });
+                            let (global_us, percpu_us) = workqueue::run_alloc_contention_benchmark(4000);
+                            fb::with_console(|c| {
+                                c.set_fg(0x00FACC15);
+                                let _ = writeln!(c, "  LOCK GLOBAL (MUTEX)   : {} US", global_us);
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(c, "  CACHE PER-CPU (64B)   : {} US", percpu_us);
+                            });
+                        }
+                        "smp" => {
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(c, "EXECUTANDO 400 TAREFAS EM 1 VS {} NUCLEOS...", cpus_online);
+                            });
+                            let r = workqueue::run_parallel_benchmark(400);
+                            fb::with_console(|c| {
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "  SINGLE-CORE (1 CPU)  : {} US",
+                                    r.single_core_us
+                                );
+                                let _ = writeln!(
+                                    c,
+                                    "  MULTI-CORE  ({} CPUS): {} US (CHECKSUM={})",
+                                    cpus_online,
+                                    r.multi_core_us,
+                                    if r.checksum_ok { "OK" } else { "ERR" }
+                                );
+                                c.set_fg(0x00E2E8F0);
+                                let _ = write!(c, "  TAREFAS POR NUCLEO   :");
+                                if let Some(ref a) = acpi_info {
+                                    for core in &a.cores {
+                                        let id = core.apic_id as usize;
+                                        if id < r.per_core.len() {
+                                            let _ = write!(c, " C{}={}", id, r.per_core[id]);
+                                        }
+                                    }
+                                } else {
+                                    let _ = write!(c, " C0={}", r.per_core[0]);
+                                }
+                                let _ = writeln!(c);
                             });
                         }
                         "bench" => {
@@ -209,8 +260,10 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                                     for core in &a.cores {
                                         let _ = writeln!(
                                             c,
-                                            "  CPU PROC_ID={} APIC_ID={}",
-                                            core.processor_id, core.apic_id
+                                            "  CPU PROC_ID={} APIC_ID={} TICKS={}",
+                                            core.processor_id,
+                                            core.apic_id,
+                                            workqueue::get_core_ticks(core.apic_id as usize)
                                         );
                                     }
                                 } else {
