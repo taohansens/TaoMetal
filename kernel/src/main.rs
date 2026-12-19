@@ -145,7 +145,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -162,7 +162,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, PMU, SIP, VMX, NMI, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, TIMER, RING3, PMU, SIP, VMX, NMI, CLEAR, REBOOT");
                             });
                         }
                         "nmi" => {
@@ -224,16 +224,14 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                             }
                         }
                         "sip" => {
+                            let r = sip::run_sip_zero_copy();
                             fb::with_console(|c| {
-                                c.set_fg(0x0038BDF8);
-                                let _ = writeln!(c, "TRANSFERENCIA DE 100X 1MB (COPIA POSIX VS SIP ZERO-COPY):");
-                            });
-                            let r = sip::run_sip_benchmark();
-                            fb::with_console(|c| {
-                                c.set_fg(0x00FACC15);
-                                let _ = writeln!(c, "  COPIA TRADICIONAL (100 MB): {} US", r.copy_us);
                                 c.set_fg(0x004ADE80);
-                                let _ = writeln!(c, "  SIP RUST ZERO-COPY (0 B)  : {} US (CSUM=0X{:X})", r.zero_copy_us, r.checksum);
+                                let _ = writeln!(
+                                    c,
+                                    "SIP RUST ZERO-COPY (100X 1MB, 0B COPIADOS): {} US (CSUM=0X{:X})",
+                                    r.zero_copy_us, r.checksum
+                                );
                             });
                         }
                         "pmu" => {
@@ -276,18 +274,14 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                             });
                         }
                         "ring3" => {
+                            let r = uring::run_ring3_sqpoll();
                             fb::with_console(|c| {
-                                c.set_fg(0x0038BDF8);
-                                let _ = writeln!(c, "EXECUTANDO 1000 OPS EM RING 3 (POSIX VS TAORING VS SQPOLL):");
-                            });
-                            let r = uring::run_ring3_uring_benchmark();
-                            fb::with_console(|c| {
-                                c.set_fg(0x00FACC15);
-                                let _ = writeln!(c, "  1000X SYSCALL SINCRONA (POSIX) : {} US", r.posix_us);
-                                c.set_fg(0x00E2E8F0);
-                                let _ = writeln!(c, "  1000X TAORING BATCH (16 SYSCALL): {} US", r.uring_us);
                                 c.set_fg(0x004ADE80);
-                                let _ = writeln!(c, "  1000X SQPOLL CORE 1 (0 SYSCALL!): {} US", r.sqpoll_us);
+                                let _ = writeln!(
+                                    c,
+                                    "RING 3 TAORING SQPOLL (1000 OPS, 0 SYSCALL): {} US (CSUM=0X{:X})",
+                                    r.sqpoll_us, r.cq_sum
+                                );
                             });
                         }
                         "timer" => {
@@ -308,41 +302,17 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                                 );
                             });
                         }
-                        "alloc" => {
-                            fb::with_console(|c| {
-                                c.set_fg(0x0038BDF8);
-                                let _ = writeln!(c, "BENCHMARK DE CONTENCAO MULTI-CORE (4000 ALOCACOES EM {} NUCLEOS):", cpus_online);
-                            });
-                            let (global_us, percpu_us) = workqueue::run_alloc_contention_benchmark(4000);
-                            fb::with_console(|c| {
-                                c.set_fg(0x00FACC15);
-                                let _ = writeln!(c, "  LOCK GLOBAL (MUTEX)   : {} US", global_us);
-                                c.set_fg(0x004ADE80);
-                                let _ = writeln!(c, "  CACHE PER-CPU (64B)   : {} US", percpu_us);
-                            });
-                        }
                         "smp" => {
-                            fb::with_console(|c| {
-                                c.set_fg(0x0038BDF8);
-                                let _ = writeln!(c, "EXECUTANDO 400 TAREFAS EM 1 VS {} NUCLEOS...", cpus_online);
-                            });
-                            let r = workqueue::run_parallel_benchmark(400);
+                            let r = workqueue::run_parallel_work(400);
                             fb::with_console(|c| {
                                 c.set_fg(0x004ADE80);
                                 let _ = writeln!(
                                     c,
-                                    "  SINGLE-CORE (1 CPU)  : {} US",
-                                    r.single_core_us
-                                );
-                                let _ = writeln!(
-                                    c,
-                                    "  MULTI-CORE  ({} CPUS): {} US (CHECKSUM={})",
-                                    cpus_online,
-                                    r.multi_core_us,
-                                    if r.checksum_ok { "OK" } else { "ERR" }
+                                    "SMP MULTI-CORE ({} CPUS, 400 TAREFAS): {} US (CSUM=0X{:X})",
+                                    cpus_online, r.multi_core_us, r.checksum
                                 );
                                 c.set_fg(0x00E2E8F0);
-                                let _ = write!(c, "  TAREFAS POR NUCLEO   :");
+                                let _ = write!(c, "  TAREFAS POR NUCLEO:");
                                 if let Some(ref a) = acpi_info {
                                     for core in &a.cores {
                                         let id = core.apic_id as usize;

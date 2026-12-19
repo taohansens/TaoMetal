@@ -121,14 +121,6 @@ pub fn enable_per_cpu_cache(enabled: bool) {
     PER_CPU_READY.store(enabled, Ordering::Release);
 }
 
-pub unsafe fn global_heap_alloc(layout: Layout) -> *mut u8 {
-    GLOBAL_HEAP.alloc(layout)
-}
-
-pub unsafe fn global_heap_dealloc(ptr: *mut u8, layout: Layout) {
-    GLOBAL_HEAP.dealloc(ptr, layout);
-}
-
 /// Bitmap Frame Allocator O(1): cada bit representa 1 página física de 4 KB (1 = livre, 0 = ocupada).
 /// Usa instrução de hardware `trailing_zeros` (TZCNT/BSF) para achar páginas livres em 1 ciclo.
 pub struct BitmapFrameAllocator {

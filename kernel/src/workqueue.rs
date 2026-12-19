@@ -17,7 +17,6 @@ static CORE_DONE: [AtomicUsize; MAX_CORES] = [
     AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
 ];
 
-static WORK_MODE: AtomicUsize = AtomicUsize::new(0); // 0 = hash, 1 = alloc_percpu, 2 = alloc_global
 static WORK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NEXT_TASK: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_TASKS: AtomicUsize = AtomicUsize::new(0);
@@ -56,7 +55,6 @@ pub fn worker_poll(apic_id: usize) {
     if !WORK_ACTIVE.load(Ordering::Acquire) {
         return;
     }
-    let mode = WORK_MODE.load(Ordering::Relaxed);
     let total = TOTAL_TASKS.load(Ordering::Relaxed);
     let mut local_sum = 0u64;
     let mut local_count = 0usize;
@@ -66,24 +64,7 @@ pub fn worker_poll(apic_id: usize) {
         if idx >= total {
             break;
         }
-        if mode == 0 {
-            local_sum ^= run_task_unit(idx);
-        } else if mode == 1 {
-            // Alocação via Per-CPU Cache (zero contenção entre núcleos!)
-            let b = alloc::boxed::Box::new([idx as u64; 4]); // 32 bytes -> classe 64B
-            local_sum ^= b[0];
-        } else {
-            // Alocação forçada no Lock Global (para comparar contenção!)
-            unsafe {
-                let layout = core::alloc::Layout::from_size_align_unchecked(32, 8);
-                let ptr = crate::mem::global_heap_alloc(layout) as *mut u64;
-                if !ptr.is_null() {
-                    *ptr = idx as u64;
-                    local_sum ^= *ptr;
-                    crate::mem::global_heap_dealloc(ptr as *mut u8, layout);
-                }
-            }
-        }
+        local_sum ^= run_task_unit(idx);
         local_count += 1;
     }
 
@@ -96,65 +77,14 @@ pub fn worker_poll(apic_id: usize) {
     }
 }
 
-pub fn run_alloc_contention_benchmark(total_allocs: usize) -> (u64, u64) {
-    // 1. Teste com Lock Global (como Linux/SOs simples sem tcache)
-    WORK_MODE.store(2, Ordering::Relaxed);
-    CHECKSUM_ACC.store(0, Ordering::Relaxed);
-    COMPLETED_TASKS.store(0, Ordering::Relaxed);
-    NEXT_TASK.store(0, Ordering::Relaxed);
-    TOTAL_TASKS.store(total_allocs, Ordering::Relaxed);
-
-    let t0 = tsc::read_tsc();
-    WORK_ACTIVE.store(true, Ordering::Release);
-    unsafe { apic::wake_all_aps(); }
-    worker_poll(apic::current_apic_id());
-    while COMPLETED_TASKS.load(Ordering::Acquire) < total_allocs {
-        core::hint::spin_loop();
-    }
-    WORK_ACTIVE.store(false, Ordering::Release);
-    let global_us = tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t0));
-
-    // 2. Teste com Cache Per-CPU Lock-Free (alinhado em 64B, zero contenção!)
-    WORK_MODE.store(1, Ordering::Relaxed);
-    CHECKSUM_ACC.store(0, Ordering::Relaxed);
-    COMPLETED_TASKS.store(0, Ordering::Relaxed);
-    NEXT_TASK.store(0, Ordering::Relaxed);
-    TOTAL_TASKS.store(total_allocs, Ordering::Relaxed);
-
-    let t1 = tsc::read_tsc();
-    WORK_ACTIVE.store(true, Ordering::Release);
-    unsafe { apic::wake_all_aps(); }
-    worker_poll(apic::current_apic_id());
-    while COMPLETED_TASKS.load(Ordering::Acquire) < total_allocs {
-        core::hint::spin_loop();
-    }
-    WORK_ACTIVE.store(false, Ordering::Release);
-    let percpu_us = tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t1));
-
-    WORK_MODE.store(0, Ordering::Relaxed);
-    (global_us, percpu_us)
-}
-
-pub struct ParallelBenchResult {
-    #[allow(dead_code)]
-    pub total_tasks: usize,
-    pub single_core_us: u64,
+pub struct ParallelWorkResult {
     pub multi_core_us: u64,
     pub per_core: [usize; MAX_CORES],
-    pub checksum_ok: bool,
+    pub checksum: u64,
 }
 
-/// Compara execução Single-Core vs Multi-Core Lock-Free distribuída pelos 4 núcleos.
-pub fn run_parallel_benchmark(total_tasks: usize) -> ParallelBenchResult {
-    // 1. Baseline Single-Core (apenas núcleo 0)
-    let t0 = tsc::read_tsc();
-    let mut single_sum = 0u64;
-    for i in 0..total_tasks {
-        single_sum ^= run_task_unit(i);
-    }
-    let single_us = tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t0));
-
-    // 2. Execução Multi-Core (4 núcleos em paralelo via fila atômica + IPI Wake)
+/// Executa tarefas em paralelo Lock-Free distribuídas por todos os núcleos ativos.
+pub fn run_parallel_work(total_tasks: usize) -> ParallelWorkResult {
     for c in &CORE_DONE {
         c.store(0, Ordering::Relaxed);
     }
@@ -163,7 +93,7 @@ pub fn run_parallel_benchmark(total_tasks: usize) -> ParallelBenchResult {
     NEXT_TASK.store(0, Ordering::Relaxed);
     TOTAL_TASKS.store(total_tasks, Ordering::Relaxed);
 
-    let t1 = tsc::read_tsc();
+    let t0 = tsc::read_tsc();
     WORK_ACTIVE.store(true, Ordering::Release);
     unsafe { apic::wake_all_aps(); }
 
@@ -174,20 +104,16 @@ pub fn run_parallel_benchmark(total_tasks: usize) -> ParallelBenchResult {
         core::hint::spin_loop();
     }
     WORK_ACTIVE.store(false, Ordering::Release);
-    let multi_us = tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t1));
-
-    let multi_sum = CHECKSUM_ACC.load(Ordering::Relaxed);
+    let multi_core_us = tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t0));
 
     let mut per_core = [0usize; MAX_CORES];
     for i in 0..MAX_CORES {
         per_core[i] = CORE_DONE[i].load(Ordering::Relaxed);
     }
 
-    ParallelBenchResult {
-        total_tasks,
-        single_core_us: single_us,
-        multi_core_us: multi_us,
+    ParallelWorkResult {
+        multi_core_us,
         per_core,
-        checksum_ok: single_sum == multi_sum,
+        checksum: CHECKSUM_ACC.load(Ordering::Relaxed),
     }
 }

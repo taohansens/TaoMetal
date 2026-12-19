@@ -8,8 +8,6 @@ const IA32_LSTAR: u32 = 0xC000_0082;
 const IA32_FMASK: u32 = 0xC000_0084;
 
 pub const USER_CODE_VADDR: u64 = 0x10_0000_0000;
-#[allow(dead_code)]
-pub const USER_RING_VADDR: u64 = 0x10_0000_1000;
 pub const USER_STACK_TOP: u64 = 0x10_0000_4000;
 
 const RING_CAP: usize = 64;
@@ -29,8 +27,6 @@ pub struct TaoRing {
     pub cq_tail: AtomicU32,
     pub sq: [SqEntry; RING_CAP],
     pub cq_sum: u64,
-    pub posix_cycles: u64,
-    pub uring_cycles: u64,
     pub sqpoll_cycles: u64,
 }
 
@@ -134,13 +130,14 @@ global_asm!(
         pop r12
         pop rbp
         pop rbx
+        sti
         ret
 
     // Código executado 100% em Ring 3 (User-Space) em 0x10_0000_0000!
-    // Compara 1000 syscalls síncronas (estilo POSIX) vs 1 lote TaoRing (io_uring)!
+    // Submete 1000 operações via memória compartilhada (TaoRing SQPOLL) com ZERO syscalls!
     .global user_uring_bench_start
     user_uring_bench_start:
-        // --- 1. Benchmark POSIX: 1000x syscall síncrona (num=1) ---
+        movabs rbx, 0x1000001000
         rdtsc
         shl rdx, 32
         or rax, rdx
@@ -148,72 +145,14 @@ global_asm!(
 
         mov r13, 1000
     1:
-        mov rax, 1          // syscall 1: op síncrona simples
-        mov rdi, r13
-        syscall
-        dec r13
-        jnz 1b
-
-        rdtsc
-        shl rdx, 32
-        or rax, rdx
-        sub rax, r12        // posix_cycles
-
-        movabs rbx, 0x1000001000
-        mov [rbx + 1048], rax // grava posix_cycles em TaoRing (offset 1048)
-
-        // --- 2. Benchmark TaoRing (io_uring): 1000 ops em lotes com apenas ~16 syscalls ---
-        rdtsc
-        shl rdx, 32
-        or rax, rdx
-        mov r12, rax        // t0
-
-        mov r13, 1000
-    2:
-        mov ecx, [rbx + 4]  // sq_tail
-        and ecx, 63         // mod 64
-        shl rcx, 4          // * 16 bytes (SqEntry)
-        mov dword ptr [rbx + 16 + rcx], 2
-        mov [rbx + 16 + rcx + 8], r13
-        inc dword ptr [rbx + 4] // sq_tail++
-
-        // Quando enche 64 entradas (ou no fim), notifica o Kernel com 1 única syscall!
-        mov eax, [rbx + 4]
-        sub eax, [rbx + 0]  // pendentes = sq_tail - sq_head
-        cmp eax, 64
-        jae 3f
-        cmp r13, 1
-        je 3f
-        jmp 4f
-    3:
-        mov rax, 2          // syscall 2: sys_uring_submit (processa o lote inteiro!)
-        syscall
-    4:
-        dec r13
-        jnz 2b
-
-        rdtsc
-        shl rdx, 32
-        or rax, rdx
-        sub rax, r12
-        mov [rbx + 1056], rax // grava uring_cycles (offset 1056)
-
-        // --- 3. Benchmark SQPOLL: Core 1 dedicado em Ring 0 -> ZERO syscalls! ---
-        rdtsc
-        shl rdx, 32
-        or rax, rdx
-        mov r12, rax        // t0
-
-        mov r13, 1000
-    5:
         // Backpressure: aguarda se a fila de 64 slots estiver cheia
         mov eax, [rbx + 4]  // sq_tail
         sub eax, [rbx + 0]  // sq_head
         cmp eax, 64
-        jb 6f
+        jb 2f
         pause
-        jmp 5b
-    6:
+        jmp 1b
+    2:
         mov ecx, [rbx + 4]
         and ecx, 63
         shl rcx, 4
@@ -221,21 +160,21 @@ global_asm!(
         mov [rbx + 16 + rcx + 8], r13
         inc dword ptr [rbx + 4] // Core 1 vê e processa sem nenhuma syscall!
         dec r13
-        jnz 5b
+        jnz 1b
 
         // Aguarda Core 1 concluir o último item (cq_tail == sq_tail)
-    7:
+    3:
         mov eax, [rbx + 12] // cq_tail
         cmp eax, [rbx + 4]  // sq_tail
-        je 8f
+        je 4f
         pause
-        jmp 7b
-    8:
+        jmp 3b
+    4:
         rdtsc
         shl rdx, 32
         or rax, rdx
         sub rax, r12
-        mov [rbx + 1064], rax // grava sqpoll_cycles (offset 1064)
+        mov [rbx + 1048], rax // grava sqpoll_cycles (offset 1048)
 
         // Encerra o processo Ring 3 voltando ao Kernel Shell!
         mov rax, 60
@@ -251,38 +190,17 @@ extern "C" {
 }
 
 #[no_mangle]
-pub extern "C" fn tao_metal_syscall(num: u64, arg1: u64) -> u64 {
+pub extern "C" fn tao_metal_syscall(num: u64, _arg1: u64) -> u64 {
     match num {
-        // Syscall 1: Operação síncrona unitária (estilo POSIX)
-        1 => arg1.wrapping_mul(6364136223846793005),
-        // Syscall 2: Processa todo o lote pendente na Submission Queue do TaoRing!
-        2 => unsafe {
-            let ring = &mut *(RING_PHYS_ADDR as *mut TaoRing);
-            let mut head = ring.sq_head.load(Ordering::Relaxed);
-            let tail = ring.sq_tail.load(Ordering::Acquire);
-            let mut processed = 0u64;
-            while head != tail {
-                let entry = ring.sq[(head as usize) % RING_CAP];
-                if entry.op == 2 {
-                    ring.cq_sum = ring.cq_sum.wrapping_add(entry.arg.wrapping_mul(6364136223846793005));
-                }
-                head = head.wrapping_add(1);
-                processed += 1;
-            }
-            ring.sq_head.store(head, Ordering::Release);
-            ring.cq_tail.store(head, Ordering::Release);
-            processed
-        },
         // Syscall 60: Encerra o sandbox Ring 3 e retorna ao Shell do Kernel
         60 => unsafe { metal_return_to_shell() },
         _ => u64::MAX,
     }
 }
 
-pub struct Ring3BenchResult {
-    pub posix_us: u64,
-    pub uring_us: u64,
+pub struct Ring3SqpollResult {
     pub sqpoll_us: u64,
+    pub cq_sum: u64,
 }
 
 /// Loop de serviço executado exclusivamente pelo Core 1 dedicado quando SQPOLL_ACTIVE=true.
@@ -319,7 +237,7 @@ pub fn sqpoll_service_poll(apic_id: usize) {
     }
 }
 
-pub fn run_ring3_uring_benchmark() -> Ring3BenchResult {
+pub fn run_ring3_sqpoll() -> Ring3SqpollResult {
     unsafe {
         if !*core::ptr::addr_of!(SANDBOX_READY) {
             // Configura MSRs de syscall/sysretq
@@ -359,10 +277,9 @@ pub fn run_ring3_uring_benchmark() -> Ring3BenchResult {
         SQPOLL_ACTIVE.store(false, Ordering::Release);
 
         let ring = &*ring_ptr;
-        Ring3BenchResult {
-            posix_us: tsc::cycles_to_us(ring.posix_cycles),
-            uring_us: tsc::cycles_to_us(ring.uring_cycles),
+        Ring3SqpollResult {
             sqpoll_us: tsc::cycles_to_us(ring.sqpoll_cycles),
+            cq_sum: ring.cq_sum,
         }
     }
 }
