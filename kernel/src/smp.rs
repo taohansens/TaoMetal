@@ -133,6 +133,7 @@ pub extern "C" fn ap_recovery_entry() -> ! {
 
 fn ap_idle_loop(apic_id: usize) -> ! {
     loop {
+        crate::hotpatch::check_quiescent_barrier();
         crate::workqueue::worker_poll(apic_id);
         crate::uring::sqpoll_service_poll(apic_id);
         crate::watchdog::check_hang_injection(apic_id);

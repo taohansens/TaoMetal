@@ -9,6 +9,7 @@ mod acpi;
 mod apic;
 mod fb;
 mod gdt;
+mod hotpatch;
 mod idt;
 mod keyboard;
 mod mem;
@@ -145,7 +146,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'PATCH', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -162,7 +163,30 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, TIMER, RING3, PMU, SIP, VMX, NMI, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, TIMER, RING3, PMU, SIP, VMX, NMI, PATCH, CLEAR, REBOOT");
+                            });
+                        }
+                        "patch" => {
+                            let r = hotpatch::apply_live_hotpatch();
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(
+                                    c,
+                                    "[HOTPATCH] STUB=0X{:X} -> V{}=0X{:X} ({} APS PAUSADOS)",
+                                    r.stub_addr,
+                                    if r.target_v2 { 2 } else { 1 },
+                                    r.target_addr,
+                                    r.paused_aps
+                                );
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "[HOTPATCH] ANTES F(42)={} -> DEPOIS F(42)={} | DOWNTIME: {} NS ({} US)",
+                                    r.before_val,
+                                    r.after_val,
+                                    r.downtime_ns,
+                                    r.downtime_ns / 1000
+                                );
                             });
                         }
                         "nmi" => {
