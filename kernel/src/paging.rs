@@ -7,6 +7,7 @@ const IA32_EFER: u32 = 0xC000_0080;
 
 const PAGE_PRESENT: u64 = 1 << 0;
 const PAGE_WRITABLE: u64 = 1 << 1;
+const PAGE_USER: u64 = 1 << 2;
 const PAGE_PWT: u64 = 1 << 3;
 const PAGE_PCD: u64 = 1 << 4;
 const PAGE_HUGE_2M: u64 = 1 << 7;
@@ -21,6 +22,9 @@ pub struct PagingSummary {
     pub nxe_enabled: bool,
     pub guard_page_addr: u64,
 }
+
+static mut KERNEL_PML4_PHYS: u64 = 0;
+static mut KERNEL_PDPT_PHYS: u64 = 0;
 
 #[inline]
 unsafe fn rdmsr(msr: u32) -> u64 {
@@ -147,6 +151,8 @@ pub fn init(info: &BootInfo, heap_start: u64, heap_size: u64) -> PagingSummary {
         }
 
         // Troca CR3 para as tabelas próprias do TaoOS!
+        *core::ptr::addr_of_mut!(KERNEL_PML4_PHYS) = pml4_addr;
+        *core::ptr::addr_of_mut!(KERNEL_PDPT_PHYS) = pdpt_addr;
         asm!("mov cr3, {}", in(reg) pml4_addr, options(nostack));
 
         PagingSummary {
@@ -156,5 +162,41 @@ pub fn init(info: &BootInfo, heap_start: u64, heap_size: u64) -> PagingSummary {
             nxe_enabled: true,
             guard_page_addr,
         }
+    }
+}
+
+/// Mapeia 3 páginas de 4 KB isoladas em Ring 3 no endereço virtual 0x10_0000_0000 (PDPT[64]):
+/// - 0x10_0000_0000: User Code (Executável, Read-Only, User)
+/// - 0x10_0000_1000: TaoRing SQ/CQ compartilhado (RW, NX, User)
+/// - 0x10_0000_2000: Guard Page (Não-mapeada)
+/// - 0x10_0000_3000: User Stack (RW, NX, User)
+pub fn map_user_sandbox(code_phys: u64, ring_phys: u64, stack_phys: u64) {
+    unsafe {
+        let pml4_addr = *core::ptr::addr_of!(KERNEL_PML4_PHYS);
+        let pdpt_addr = *core::ptr::addr_of!(KERNEL_PDPT_PHYS);
+        if pml4_addr == 0 || pdpt_addr == 0 {
+            return;
+        }
+        let pml4 = pml4_addr as *mut u64;
+        let pdpt = pdpt_addr as *mut u64;
+
+        // Permite User traversal em PML4[0] e PDPT[64] (0x10_0000_0000 = 64 GB)
+        *pml4.add(0) |= PAGE_USER;
+
+        let pd_addr = mem::alloc_frame().expect("Sem frame para User PD");
+        let pt_addr = mem::alloc_frame().expect("Sem frame para User PT");
+        *pdpt.add(64) = pd_addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+
+        let pd = pd_addr as *mut u64;
+        *pd.add(0) = pt_addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+
+        let pt = pt_addr as *mut u64;
+        *pt.add(0) = code_phys | PAGE_PRESENT | PAGE_USER; // Read-Only + Executável
+        *pt.add(1) = ring_phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX;
+        *pt.add(2) = 0; // Guard Page!
+        *pt.add(3) = stack_phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX;
+
+        // Atualiza TLB recarregando CR3
+        asm!("mov cr3, {}", in(reg) pml4_addr, options(nostack));
     }
 }

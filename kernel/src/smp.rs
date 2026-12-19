@@ -109,10 +109,11 @@ pub extern "C" fn ap_main(apic_id: u64) -> ! {
 
     AP_ACK.store(true, Ordering::Release);
 
-    // Habilita interrupções (Timer LAPIC + Wake IPI) e processa fila paralela sob demanda
+    // Habilita interrupções (Timer Tickless + Wake IPI) e processa fila paralela / SQPOLL sob demanda
     unsafe { asm!("sti"); }
     loop {
         crate::workqueue::worker_poll(apic_id as usize);
+        crate::uring::sqpoll_service_poll(apic_id as usize);
         unsafe { asm!("hlt"); }
     }
 }

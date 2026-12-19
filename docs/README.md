@@ -2,6 +2,8 @@
 
 Documentação passo a passo da construção do **Bootloader UEFI próprio** e do **Kernel Bare-Metal** do **TaoOS** para rodar diretamente no metal (QEMU+OVMF e PCs reais `x86_64`).
 
+> **Leitura recomendada:** [**Arquitetura Inovadora do TaoOS — Por que Fazer Diferente dos SOs Tradicionais?**](arquitetura-inovadora.md)
+
 ## Índice das Etapas
 
 1. **[Etapa 1 — Bootloader UEFI Próprio (`BOOTX64.EFI`), ELF64 e Framebuffer GOP](etapa-01-bootloader-uefi-e-gop.md)**
@@ -55,3 +57,10 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 13. **[Etapa 13 — Kernel *Tickless* (One-Shot LAPIC Timer)](etapa-13-kernel-tickless.md)**
    - Fim das interrupções periódicas ociosas; núcleos dormem em `hlt` com 0 ruído.
    - Comando `timer` agendando despertar *One-Shot* no LAPIC medido via `RDTSC`.
+
+14. **[Etapa 14 — Ring 3 Isolado + `TaoRing` Assíncrono (estilo `io_uring`)](etapa-14-ring3-e-taoring.md)**
+   - Espaço User-Space isolado em `0x10_0000_0000` (Read-Only Code + Guard Page + NX Stack).
+   - Comando `ring3` comparando 1.000 `syscall`s síncronas vs 1.000 operações em lote no `TaoRing`.
+
+15. **[Etapa 15 — Núcleo Assimétrico Dedicado (`SQPOLL` Zero-Syscall)](etapa-15-nucleo-dedicado-sqpoll.md)**
+   - Core 1 dedicado em Ring 0 servindo o `TaoRing` em tempo real enquanto Core 0 roda em Ring 3 com **0 syscalls**.

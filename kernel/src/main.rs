@@ -16,6 +16,7 @@ mod paging;
 mod pci;
 mod smp;
 mod tsc;
+mod uring;
 mod workqueue;
 
 use alloc::boxed::Box;
@@ -140,7 +141,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'CLEAR' OU 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -157,7 +158,22 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, CLEAR, REBOOT");
+                            });
+                        }
+                        "ring3" => {
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(c, "EXECUTANDO 1000 OPS EM RING 3 (POSIX VS TAORING VS SQPOLL):");
+                            });
+                            let r = uring::run_ring3_uring_benchmark();
+                            fb::with_console(|c| {
+                                c.set_fg(0x00FACC15);
+                                let _ = writeln!(c, "  1000X SYSCALL SINCRONA (POSIX) : {} US", r.posix_us);
+                                c.set_fg(0x00E2E8F0);
+                                let _ = writeln!(c, "  1000X TAORING BATCH (16 SYSCALL): {} US", r.uring_us);
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(c, "  1000X SQPOLL CORE 1 (0 SYSCALL!): {} US", r.sqpoll_us);
                             });
                         }
                         "timer" => {
