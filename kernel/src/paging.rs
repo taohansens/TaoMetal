@@ -200,3 +200,28 @@ pub fn map_user_sandbox(code_phys: u64, ring_phys: u64, stack_phys: u64) {
         asm!("mov cr3, {}", in(reg) pml4_addr, options(nostack));
     }
 }
+
+/// Mapeia 16 páginas de 4 KB (64 KB) em `0x20_0000_0000` (PDPT[128]) para Snapshotting CoW
+/// e retorna o ponteiro da Page Table (PT) para manipulação direta dos bits RW e Dirty.
+pub fn map_cow_region(phys_pages: &[u64; 16]) -> *mut u64 {
+    unsafe {
+        let pml4_addr = *core::ptr::addr_of!(KERNEL_PML4_PHYS);
+        let pdpt_addr = *core::ptr::addr_of!(KERNEL_PDPT_PHYS);
+        let pdpt = pdpt_addr as *mut u64;
+
+        let pd_addr = mem::alloc_frame().expect("Sem frame para CoW PD");
+        let pt_addr = mem::alloc_frame().expect("Sem frame para CoW PT");
+        *pdpt.add(128) = pd_addr | PAGE_PRESENT | PAGE_WRITABLE;
+
+        let pd = pd_addr as *mut u64;
+        *pd.add(0) = pt_addr | PAGE_PRESENT | PAGE_WRITABLE;
+
+        let pt = pt_addr as *mut u64;
+        for (i, &phys) in phys_pages.iter().enumerate() {
+            *pt.add(i) = phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_NX;
+        }
+
+        asm!("mov cr3, {}", in(reg) pml4_addr, options(nostack));
+        pt
+    }
+}

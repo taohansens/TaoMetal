@@ -122,8 +122,48 @@ global_asm!(
 
     .global isr_stub_14
     isr_stub_14:
+        push rax
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        push rbx
+        mov rdi, cr2
+        mov rbx, rsp
+        and rsp, -16
+        call tao_metal_try_cow_pf
+        mov rsp, rbx
+        test al, al
+        jnz 2f
+        pop rbx
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rax
         push 14
         jmp isr_common
+    2:
+        pop rbx
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rax
+        add rsp, 8
+        iretq
 
     isr_common:
         mov rdi, rsp
@@ -247,6 +287,11 @@ pub extern "C" fn tao_metal_irq1_handler() {
 #[no_mangle]
 pub extern "C" fn tao_metal_wake_ipi_handler() {
     unsafe { crate::apic::send_eoi(); }
+}
+
+#[no_mangle]
+pub extern "C" fn tao_metal_try_cow_pf(cr2: u64) -> u8 {
+    if crate::cow::try_handle_cow_pf(cr2) { 1 } else { 0 }
 }
 
 #[no_mangle]

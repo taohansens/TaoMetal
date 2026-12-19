@@ -7,6 +7,8 @@ extern crate alloc;
 mod serial;
 mod acpi;
 mod apic;
+mod cfd;
+mod cow;
 mod fb;
 mod gdt;
 mod hotpatch;
@@ -146,7 +148,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'PATCH', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'PATCH', 'CFD', 'COW', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -163,7 +165,36 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, TIMER, RING3, PMU, SIP, VMX, NMI, PATCH, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, TIMER, RING3, PMU, SIP, VMX, NMI, PATCH, CFD, COW, CLEAR, REBOOT");
+                            });
+                        }
+                        "cow" => {
+                            let r = cow::run_timetravel_demo();
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(
+                                    c,
+                                    "[TIMETRAVEL COW] SNAPSHOT={} US | #PF COW={} | DIRTY={}/{} PGS",
+                                    r.snapshot_us, r.cow_faults, r.dirty_pages, r.total_pages
+                                );
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "[TIMETRAVEL COW] ROLLBACK={} US (APENAS SUJAS) | CHECKSUM={}",
+                                    r.rollback_us,
+                                    if r.checksum_ok { "OK" } else { "ERR" }
+                                );
+                            });
+                        }
+                        "cfd" => {
+                            let r = cfd::run_compute_follows_data();
+                            fb::with_console(|c| {
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "[CFD] CAPSULA {}B -> CORE {} ({} KB EM L2 QUENTE): {} US (CSUM=0X{:X})",
+                                    r.capsule_bytes, r.owner_apic, r.data_kb, r.dispatch_us, r.checksum
+                                );
                             });
                         }
                         "patch" => {
