@@ -306,6 +306,11 @@ pub extern "C" fn tao_metal_exception_handler(frame: &ExceptionFrame) {
     };
 
     serial_println!("\n[TaoOS Metal EXCECAO] {}: RIP=0x{:016x} ERR=0x{:x}", name, frame.rip, frame.error_code);
+    if frame.vector == 14 {
+        let cr2: u64;
+        unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack)); }
+        serial_println!("[TaoOS Metal EXCECAO] CR2=0x{:016x}", cr2);
+    }
     crate::fb::with_console(|c| {
         use core::fmt::Write;
         c.set_fg(0x00F87171); // Vermelho

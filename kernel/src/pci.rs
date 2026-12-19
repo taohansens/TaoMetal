@@ -26,6 +26,16 @@ pub unsafe fn pci_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
     inl(PCI_CONFIG_DATA)
 }
 
+pub unsafe fn pci_write32(bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
+    let addr = 0x8000_0000u32
+        | ((bus as u32) << 16)
+        | ((dev as u32) << 11)
+        | ((func as u32) << 8)
+        | ((offset as u32) & 0xFC);
+    outl(PCI_CONFIG_ADDR, addr);
+    outl(PCI_CONFIG_DATA, val);
+}
+
 #[derive(Copy, Clone)]
 pub struct PciDevice {
     pub bus: u8,

@@ -221,3 +221,50 @@ pub fn map_cow_region(phys_pages: &[u64; 16]) -> *mut u64 {
         pt
     }
 }
+
+/// Garante que qualquer endereço MMIO físico 64-bits (inclusive > 512 GB, ex: `0x3800_0000_0000`)
+/// esteja mapeado como Uncacheable (PWT | PCD | NX) usando Huge Page de 2 MB em `PML4 -> PDPT -> PD`.
+pub fn ensure_mmio_mapped(phys_addr: u64) {
+    unsafe {
+        let pml4_addr = *core::ptr::addr_of!(KERNEL_PML4_PHYS);
+        if pml4_addr == 0 {
+            return;
+        }
+        let base_2m = phys_addr & !0x1F_FFFF;
+        let pml4_idx = ((base_2m >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((base_2m >> 30) & 0x1FF) as usize;
+        let pd_idx = ((base_2m >> 21) & 0x1FF) as usize;
+
+        let pml4 = pml4_addr as *mut u64;
+        let pdpt_addr = if (*pml4.add(pml4_idx) & PAGE_PRESENT) == 0 {
+            let new_pdpt = mem::alloc_frame().expect("Sem frame para MMIO PDPT");
+            core::ptr::write_bytes(new_pdpt as *mut u8, 0, 4096);
+            *pml4.add(pml4_idx) = new_pdpt | PAGE_PRESENT | PAGE_WRITABLE;
+            new_pdpt
+        } else {
+            *pml4.add(pml4_idx) & 0x000F_FFFF_FFFF_F000
+        };
+
+        let pdpt = pdpt_addr as *mut u64;
+        let pd_addr = if (*pdpt.add(pdpt_idx) & PAGE_PRESENT) == 0 {
+            let new_pd = mem::alloc_frame().expect("Sem frame para MMIO PD");
+            core::ptr::write_bytes(new_pd as *mut u8, 0, 4096);
+            *pdpt.add(pdpt_idx) = new_pd | PAGE_PRESENT | PAGE_WRITABLE;
+            new_pd
+        } else {
+            *pdpt.add(pdpt_idx) & 0x000F_FFFF_FFFF_F000
+        };
+
+        let pd = pd_addr as *mut u64;
+        if (*pd.add(pd_idx) & PAGE_PRESENT) == 0 {
+            *pd.add(pd_idx) = base_2m
+                | PAGE_PRESENT
+                | PAGE_WRITABLE
+                | PAGE_HUGE_2M
+                | PAGE_PWT
+                | PAGE_PCD
+                | PAGE_NX;
+            asm!("mov cr3, {}", in(reg) pml4_addr, options(nostack));
+        }
+    }
+}

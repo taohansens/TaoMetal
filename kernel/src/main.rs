@@ -6,6 +6,7 @@ extern crate alloc;
 #[macro_use]
 mod serial;
 mod acpi;
+mod ahci;
 mod apic;
 mod cfd;
 mod cow;
@@ -16,10 +17,13 @@ mod hotpatch;
 mod idt;
 mod keyboard;
 mod mem;
+mod nvme;
 mod paging;
 mod pci;
 mod pmu;
 mod smp;
+mod storage;
+mod taofs;
 mod tsc;
 mod uring;
 mod vmx;
@@ -101,6 +105,9 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
         1
     };
 
+    let nvme_info = nvme::init();
+    let ahci_info = ahci::init();
+
     let ram_mb = info.usable_ram_bytes / (1024 * 1024);
     fb::with_console(|console| {
         console.set_fg(0x0038BDF8);
@@ -140,6 +147,24 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
             console,
             "[OK] ENGINES: HOTPATCH, CFD, COW-#PF, SQPOLL, NMI-HEAL, GOVERNOR"
         );
+        if let Some(nv) = nvme_info {
+            let cap_mb = (nv.total_sectors * (nv.sector_size as u64)) / (1024 * 1024);
+            let _ = writeln!(
+                console,
+                "[OK] NVME SSD: {} ({} MB, {}B/SETOR)",
+                nv.model, cap_mb, nv.sector_size
+            );
+        }
+        if let Some(ah) = ahci_info {
+            let cap_mb = (ah.total_sectors * 512) / (1024 * 1024);
+            let _ = writeln!(
+                console,
+                "[OK] SATA AHCI: {} ({}, {} MB)",
+                ah.model,
+                if ah.rotational { "HDD" } else { "SSD" },
+                cap_mb
+            );
+        }
         console.set_fg(0x00E2E8F0);
         let _ = writeln!(
             console,
@@ -152,7 +177,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -169,8 +194,150 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, CLEAR, REBOOT");
                             });
+                        }
+                        s if s == "fs" || s.starts_with("fs ") => {
+                            let arg = s.strip_prefix("fs").unwrap_or("").trim();
+                            if arg == "format" {
+                                match taofs::format() {
+                                    Ok(gen) => fb::with_console(|c| {
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(c, "[TAOFS] DISCO FORMATADO (COW GEN={})", gen);
+                                    }),
+                                    Err(e) => fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[TAOFS] ERRO: {}", e);
+                                    }),
+                                }
+                            } else if arg == "ls" {
+                                match taofs::list() {
+                                    Ok((gen, files)) => fb::with_console(|c| {
+                                        c.set_fg(0x0038BDF8);
+                                        let _ = writeln!(c, "[TAOFS] GEN={} | {} ARQUIVO(S):", gen, files.len());
+                                        c.set_fg(0x00E2E8F0);
+                                        for f in files {
+                                            let _ = writeln!(
+                                                c,
+                                                "  {} ({}B, LBA={}, HASH=0X{:X})",
+                                                f.name, f.size_bytes, f.data_lba, f.content_hash
+                                            );
+                                        }
+                                    }),
+                                    Err(e) => fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[TAOFS] ERRO: {}", e);
+                                    }),
+                                }
+                            } else if let Some(rest) = arg.strip_prefix("put ") {
+                                let mut parts = rest.trim().splitn(2, ' ');
+                                let name = parts.next().unwrap_or("");
+                                let body = parts.next().unwrap_or("").trim();
+                                match taofs::put(name, body.as_bytes()) {
+                                    Ok((gen, lba, dedup)) => fb::with_console(|c| {
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(
+                                            c,
+                                            "[TAOFS] '{}' GRAVADO (GEN={}, LBA={}{})",
+                                            name,
+                                            gen,
+                                            lba,
+                                            if dedup { ", DEDUP=SIM!" } else { "" }
+                                        );
+                                    }),
+                                    Err(e) => fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[TAOFS] ERRO: {}", e);
+                                    }),
+                                }
+                            } else if let Some(name) = arg.strip_prefix("get ") {
+                                let name = name.trim();
+                                match taofs::get(name) {
+                                    Ok((bytes, lba)) => fb::with_console(|c| {
+                                        let text = core::str::from_utf8(&bytes).unwrap_or("<BINARIO>");
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(c, "[TAOFS] {} (LBA={}, {}B): {}", name, lba, bytes.len(), text);
+                                    }),
+                                    Err(e) => fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[TAOFS] ERRO: {}", e);
+                                    }),
+                                }
+                            } else if arg == "rollback" {
+                                match taofs::rollback() {
+                                    Ok(gen) => fb::with_console(|c| {
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(c, "[TAOFS] TIME-TRAVEL ROLLBACK OK -> GEN={}", gen);
+                                    }),
+                                    Err(e) => fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[TAOFS] ERRO: {}", e);
+                                    }),
+                                }
+                            } else {
+                                fb::with_console(|c| {
+                                    c.set_fg(0x00FACC15);
+                                    let _ = writeln!(c, "USO: FS FORMAT | FS LS | FS PUT <NOME> <TEXTO> | FS GET <NOME> | FS ROLLBACK");
+                                });
+                            }
+                        }
+                        s if s == "disk" || s.starts_with("disk ") => {
+                            let arg = s.strip_prefix("disk").unwrap_or("").trim();
+                            if arg == "nvme" {
+                                storage::select_device(1);
+                            } else if arg == "ahci" {
+                                storage::select_device(2);
+                            }
+                            if let Some(nv) = nvme::get_info() {
+                                let cap_mb = (nv.total_sectors * (nv.sector_size as u64)) / (1024 * 1024);
+                                fb::with_console(|c| {
+                                    c.set_fg(0x0038BDF8);
+                                    let _ = writeln!(c, "NVME: {} | SN: {} | {} MB", nv.model, nv.serial, cap_mb);
+                                });
+                            }
+                            if let Some(ah) = ahci::get_info() {
+                                let cap_mb = (ah.total_sectors * 512) / (1024 * 1024);
+                                fb::with_console(|c| {
+                                    c.set_fg(0x0038BDF8);
+                                    let _ = writeln!(
+                                        c,
+                                        "AHCI: {} ({}) | {} MB",
+                                        ah.model,
+                                        if ah.rotational { "HDD" } else { "SSD" },
+                                        cap_mb
+                                    );
+                                });
+                            }
+                            if let Some(dev) = storage::active_device() {
+                                if let Some(buf) = mem::alloc_frame() {
+                                    match dev.read_lba(0, buf) {
+                                        Ok(()) => {
+                                            let sig = unsafe { core::ptr::read_unaligned((buf + 510) as *const u16) };
+                                            fb::with_console(|c| {
+                                                c.set_fg(0x004ADE80);
+                                                let _ = writeln!(
+                                                    c,
+                                                    "  ATIVO [{}]: DMA READ LBA 0 OK! SIG=0X{:04X}",
+                                                    dev.name(),
+                                                    sig
+                                                );
+                                            });
+                                        }
+                                        Err(st) => {
+                                            fb::with_console(|c| {
+                                                c.set_fg(0x00F87171);
+                                                let _ = writeln!(c, "  ERRO DMA READ LBA 0: STATUS=0X{:X}", st);
+                                            });
+                                        }
+                                    }
+                                    mem::free_frame(buf);
+                                }
+                            } else {
+                                fb::with_console(|c| {
+                                    c.set_fg(0x00FACC15);
+                                    let _ = writeln!(c, "[DISK] NENHUM CONTROLADOR NVME/AHCI ENCONTRADO.");
+                                });
+                            }
                         }
                         "vmx" => {
                             match vmx::probe_and_launch_vm() {

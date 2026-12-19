@@ -49,6 +49,16 @@ mmd -i tao_os.img ::/EFI ::/EFI/BOOT
 mcopy -i tao_os.img bootloader/target/x86_64-unknown-uefi/release/tao_bootloader.efi ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i tao_os.img kernel/target/x86_64-unknown-none/release/tao_kernel ::/kernel.elf
 
+if [ ! -f tao_nvme.img ]; then
+    echo "Criando disco NVMe de 16 MB (tao_nvme.img)..."
+    dd if=/dev/zero of=tao_nvme.img bs=1M count=16 status=none
+fi
+
+if [ ! -f tao_sata.img ]; then
+    echo "Criando disco SATA AHCI de 16 MB (tao_sata.img)..."
+    dd if=/dev/zero of=tao_sata.img bs=1M count=16 status=none
+fi
+
 echo "========================================================"
 echo "Imagem bootavel pronta: tao_os.img"
 echo "Iniciando QEMU + OVMF (Pressione Ctrl+A depois X para sair)"
@@ -66,6 +76,11 @@ qemu-system-x86_64 \
     $KVM_ARGS \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive format=raw,file=tao_os.img \
+    -drive file=tao_nvme.img,if=none,id=nvm,format=raw \
+    -device nvme,serial=TAONVME01,drive=nvm \
+    -device ahci,id=ahci \
+    -drive id=sata0,file=tao_sata.img,if=none,format=raw \
+    -device ide-hd,drive=sata0,bus=ahci.0 \
     -smp 4 \
     -m 256M \
     -serial stdio
