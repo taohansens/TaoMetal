@@ -13,3 +13,7 @@ Nesta etapa o **TaoOS** passa a realizar conexões criptografadas **HTTPS (TLS 1
 
 ## Comando no Shell
 - `https <host>` (ex: `https google.com` ou `https example.com`).
+
+## Resultado observado (QEMU + KVM + Internet real)
+- `[TLS 1.3] CONECTANDO A HTTPS://GOOGLE.COM:443...`
+- `[HTTPS TLS 1.3] GOOGLE.COM (172.217.162.174) -> 851B DESCRIPTOGRAFADOS EM 133792 US` (`HTTP/1.1 301 MOVED PERMANENTLY`, `LOCATION: HTTPS://WWW.GOOGLE.COM/`)
