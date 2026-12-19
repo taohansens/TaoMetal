@@ -19,3 +19,8 @@ Em `mem.rs`, cada núcleo (`apic::current_apic_id()`) ganhou seu próprio `PerCp
 - Classes de tamanho: **64 B**, **256 B** e **1024 B** (até 64 blocos em cache local por classe).
 - **`alloc` / `dealloc`**: O núcleo retira ou devolve blocos diretamente da sua própria lista encadeada local, sem tocar em nenhum *Mutex* global — apenas protegendo os 4 ciclos do ponteiro contra interrupções locais (`pushfq; cli` / `sti`).
 - O comando **`alloc`** no shell compara 4.000 alocações simultâneas entre os núcleos usando **Lock Global** vs **Cache Per-CPU**!
+
+### Resultados Observados (4.000 Alocações em 4 Núcleos)
+- **Lock Global (`Mutex`)**: **`1.909 µs`** (`~477 ns/op`)
+- **Cache Per-CPU (`64B` Cache-Line)**: **`367 µs`** (**`~91 ns/op` — 5,2× mais rápido!**)
+
