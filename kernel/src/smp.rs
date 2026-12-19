@@ -96,11 +96,11 @@ global_asm!(
 pub extern "C" fn ap_main(apic_id: u64) -> ! {
     // Troca da GDT temporária do Trampoline para a GDT 64-bits do Kernel (CS = 0x08)!
     crate::gdt::init_ap();
-    // Configura PAT Write-Combining, LAPIC, Timer próprio e IDT neste núcleo
+    // Configura PAT Write-Combining, LAPIC, Timer Tickless e IDT neste núcleo
     unsafe {
         crate::paging::setup_pat_wc();
         crate::apic::enable_local_apic();
-        crate::apic::init_local_timer(2_000_000);
+        crate::apic::init_tickless_timer();
     }
     crate::idt::init();
 

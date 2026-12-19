@@ -51,3 +51,7 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 12. **[Etapa 12 — Proteção Real de Memória (`NXE` + Guard Page 4 KB)](etapa-12-nxe-e-guard-pages.md)**
    - Ativação de `IA32_EFER.NXE` no BSP e APs marcando Heap, Stack e MMIO como *No-Execute*.
    - Quebra de Huge Page de 2 MB em 512 páginas de 4 KB para inserir *Guard Page* não-mapeada abaixo da Kernel Stack.
+
+13. **[Etapa 13 — Kernel *Tickless* (One-Shot LAPIC Timer)](etapa-13-kernel-tickless.md)**
+   - Fim das interrupções periódicas ociosas; núcleos dormem em `hlt` com 0 ruído.
+   - Comando `timer` agendando despertar *One-Shot* no LAPIC medido via `RDTSC`.

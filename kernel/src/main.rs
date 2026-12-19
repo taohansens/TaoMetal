@@ -78,10 +78,10 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
     let acpi_info = acpi::parse(info.rsdp_addr);
     let cpu_total = acpi_info.as_ref().map(|a| a.cores.len()).unwrap_or(1);
 
-    // Substitui o PIC 8259 legado por LAPIC + IOAPIC (MMIO direto) e liga Timer LAPIC no BSP
+    // Substitui o PIC 8259 legado por LAPIC + IOAPIC (MMIO direto) e ativa modo Tickless
     if let Some(ref a) = acpi_info {
         apic::init(a);
-        unsafe { apic::init_local_timer(2_000_000); }
+        unsafe { apic::init_tickless_timer(); }
         mem::enable_per_cpu_cache(true);
     }
     keyboard::init_ps2();
@@ -125,7 +125,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
         );
         let _ = writeln!(
             console,
-            "[OK] LAPIC+IOAPIC ATIVOS | GUARD PAGE: 0X{:X}",
+            "[OK] LAPIC+IOAPIC (TICKLESS) | GUARD PAGE: 0X{:X}",
             paging_summary.guard_page_addr
         );
         console.set_fg(0x00E2E8F0);
@@ -140,7 +140,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'CLEAR' OU 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'CLEAR' OU 'REBOOT'");
     });
     print_prompt();
 
@@ -157,7 +157,25 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, CLEAR, REBOOT");
+                            });
+                        }
+                        "timer" => {
+                            let before = workqueue::get_core_ticks(apic::current_apic_id());
+                            let t0 = tsc::read_tsc();
+                            unsafe { apic::schedule_oneshot_timer(500_000); }
+                            while workqueue::get_core_ticks(apic::current_apic_id()) == before {
+                                unsafe { asm!("hlt"); }
+                            }
+                            let elapsed_us = tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t0));
+                            unsafe { apic::init_tickless_timer(); }
+                            fb::with_console(|c| {
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "ONE-SHOT LAPIC TIMER ACORDOU O NUCLEO EM {} US (ZERO TICKS OCIO!)",
+                                    elapsed_us
+                                );
                             });
                         }
                         "alloc" => {

@@ -90,12 +90,20 @@ pub fn init(acpi: &AcpiInfo) {
     }
 }
 
-/// Configura o Timer interno do Local APIC do núcleo atual em modo periódico (vetor 0x20).
-pub unsafe fn init_local_timer(initial_count: u32) {
+/// Configura o Timer do Local APIC em modo Tickless (mascarado enquanto ocioso = 0 interrupções inúteis).
+pub unsafe fn init_tickless_timer() {
     let base = LAPIC_BASE.load(Ordering::Relaxed);
-    lapic_write(base, 0x3E0, 0x3);         // Divide Configuration = Divide by 16
-    lapic_write(base, 0x320, 0x20000 | 0x20); // LVT Timer: Periodic (bit 17) | Vetor 0x20
-    lapic_write(base, 0x380, initial_count);
+    lapic_write(base, 0x3E0, 0x3);            // Divide by 16
+    lapic_write(base, 0x320, 0x10000 | 0x20); // LVT Timer: Masked (bit 16) | Vetor 0x20
+    lapic_write(base, 0x380, 0);
+}
+
+/// Agenda 1 única interrupção futura (One-Shot) no Timer LAPIC deste núcleo e volta para Tickless depois.
+pub unsafe fn schedule_oneshot_timer(ticks: u32) {
+    let base = LAPIC_BASE.load(Ordering::Relaxed);
+    lapic_write(base, 0x3E0, 0x3);  // Divide by 16
+    lapic_write(base, 0x320, 0x20); // LVT Timer: One-Shot (bit 17=0, bit 16=0) | Vetor 0x20
+    lapic_write(base, 0x380, ticks);
 }
 
 /// Envia um IPI (All-Excluding-Self, vetor 0x22) para acordar todos os APs instantaneamente do `hlt`.
