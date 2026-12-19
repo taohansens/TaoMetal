@@ -96,6 +96,38 @@ fn has_svm() -> bool {
     (ecx & (1 << 2)) != 0
 }
 
+#[inline]
+fn has_svm_npt() -> bool {
+    let max_ext: u32;
+    let edx: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "mov eax, 0x80000000",
+            "cpuid",
+            "pop rbx",
+            out("eax") max_ext,
+            out("ecx") _,
+            out("edx") _,
+            options(nomem, preserves_flags)
+        );
+        if max_ext < 0x8000_000A {
+            return false;
+        }
+        asm!(
+            "push rbx",
+            "mov eax, 0x8000000A",
+            "cpuid",
+            "pop rbx",
+            out("edx") edx,
+            out("eax") _,
+            out("ecx") _,
+            options(nomem, preserves_flags)
+        );
+    }
+    (edx & 1) != 0
+}
+
 fn adjust_controls(val: u64, msr: u64) -> u64 {
     let allowed0 = msr & 0xFFFF_FFFF;
     let allowed1 = msr >> 32;
@@ -122,7 +154,11 @@ global_asm!(
 
     .global svm_guest_payload
     svm_guest_payload:
-        // Roda dentro do AMD-V Guest Mode (MicroVM nativa no hardware AMD!)
+        // Roda dentro do AMD-V Guest Mode com NPT (Nested Page Tables)!
+        // Escreve assinatura mágica no GPA 0x4000_0000 (traduzido via N_CR3 para frame isolado)
+        movabs rax, 0x40000000
+        movabs rcx, 0x7A00BEEFCAFE0023
+        mov [rax], rcx
         vmmcall
         hlt
 
@@ -192,7 +228,38 @@ global_asm!(
 pub enum VmxStatus {
     NotSupported,
     BiosLocked,
-    Launched { vendor: &'static str, exit_reason: u64 },
+    Launched { vendor: &'static str, exit_reason: u64, npt_verified: bool },
+}
+
+unsafe fn build_npt_tables(guest_data_phys: u64) -> u64 {
+    const NPT_P_RW_U: u64 = (1 << 0) | (1 << 1) | (1 << 2); // Present | Writable | User (obrigatório em NPT!)
+    const NPT_HUGE_2M: u64 = 1 << 7;
+
+    let npml4_phys = mem::alloc_frame().expect("Sem frame nPML4");
+    let npdpt_phys = mem::alloc_frame().expect("Sem frame nPDPT");
+    let npd0_phys = mem::alloc_frame().expect("Sem frame nPD0");
+    let npd1_phys = mem::alloc_frame().expect("Sem frame nPD1");
+    let npt1_phys = mem::alloc_frame().expect("Sem frame nPT1");
+
+    let npml4 = npml4_phys as *mut u64;
+    let npdpt = npdpt_phys as *mut u64;
+    let npd0 = npd0_phys as *mut u64;
+    let npd1 = npd1_phys as *mut u64;
+    let npt1 = npt1_phys as *mut u64;
+
+    *npml4.add(0) = npdpt_phys | NPT_P_RW_U;
+    *npdpt.add(0) = npd0_phys | NPT_P_RW_U; // 0..1 GB
+    *npdpt.add(1) = npd1_phys | NPT_P_RW_U; // 1..2 GB
+
+    for i in 0..512u64 {
+        *npd0.add(i as usize) = (i * 0x20_0000) | NPT_P_RW_U | NPT_HUGE_2M;
+    }
+
+    // Remapeia GPA 0x4000_0000 (1 GB) -> HPA guest_data_phys (frame isolado de 4 KB)
+    *npd1.add(0) = npt1_phys | NPT_P_RW_U;
+    *npt1.add(0) = guest_data_phys | NPT_P_RW_U;
+
+    npml4_phys
 }
 
 unsafe fn launch_amd_svm() -> VmxStatus {
@@ -210,6 +277,16 @@ unsafe fn launch_amd_svm() -> VmxStatus {
     let vmcb = mem::alloc_frame().expect("Sem frame VMCB");
     let host_vmcb = mem::alloc_frame().expect("Sem frame Host VMCB");
     let guest_stack = mem::alloc_frame().expect("Sem frame Guest Stack") + 4096;
+    let guest_data_phys = mem::alloc_frame().expect("Sem frame Guest NPT Data");
+    core::ptr::write_volatile(guest_data_phys as *mut u64, 0);
+
+    let use_npt = has_svm_npt();
+    if use_npt {
+        let n_cr3 = build_npt_tables(guest_data_phys);
+        *((vmcb + 0x090) as *mut u64) = 1;     // NP_ENABLE = 1
+        *((vmcb + 0x0B0) as *mut u64) = n_cr3; // N_CR3
+        *((vmcb + 0x5E8) as *mut u64) = 0x0007_0406_0007_0406; // G_PAT padrão
+    }
 
     // Control Area: Intercepta VMRUN + VMMCALL (offset 0x010), ASID=1 (offset 0x058)
     *((vmcb + 0x010) as *mut u32) = 0x3;
@@ -245,9 +322,12 @@ unsafe fn launch_amd_svm() -> VmxStatus {
     svm_run_trampoline(vmcb, host_vmcb);
 
     let exit_code = *((vmcb + 0x070) as *const u64);
+    let npt_verified = use_npt
+        && core::ptr::read_volatile(guest_data_phys as *const u64) == 0x7A00_BEEF_CAFE_0023;
     VmxStatus::Launched {
-        vendor: "AMD-V SVM",
+        vendor: "AMD-V SVM+NPT",
         exit_reason: exit_code,
+        npt_verified,
     }
 }
 
@@ -336,6 +416,7 @@ pub fn probe_and_launch_vm() -> VmxStatus {
         VmxStatus::Launched {
             vendor: "INTEL VT-X",
             exit_reason: reason,
+            npt_verified: false,
         }
     }
 }

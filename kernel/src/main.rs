@@ -266,13 +266,15 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                                         let _ = writeln!(c, "[VMX/SVM] VIRTUALIZACAO DESABILITADA NA BIOS/UEFI.");
                                     });
                                 }
-                                vmx::VmxStatus::Launched { vendor, exit_reason } => {
+                                vmx::VmxStatus::Launched { vendor, exit_reason, npt_verified } => {
                                     fb::with_console(|c| {
                                         c.set_fg(0x004ADE80);
                                         let _ = writeln!(
                                             c,
-                                            "[{}] VMLAUNCH/VMRUN OK! MICROVM EXIT REASON=0X{:X}",
-                                            vendor, exit_reason
+                                            "[{}] VMLAUNCH/VMRUN OK! EXIT=0X{:X} | NPT={}",
+                                            vendor,
+                                            exit_reason,
+                                            if npt_verified { "OK (2-LEVEL ISOLADO)" } else { "OFF" }
                                         );
                                     });
                                 }

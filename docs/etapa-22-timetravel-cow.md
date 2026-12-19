@@ -18,3 +18,8 @@ Em vez de copiar toda a memória de uma sandbox para fazer backup, o TaoOS usa o
 - [kernel/src/paging.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/paging.rs) (`map_cow_region`)
 - [kernel/src/idt.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/idt.rs) (`isr_stub_14` recuperável)
 - [kernel/src/main.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/main.rs) (comando `cow`)
+
+## Resultado observado (QEMU + KVM no Ryzen 7 5800X)
+- `SNAPSHOT=0 US | #PF COW=3 | DIRTY=3/16 PGS`
+- `ROLLBACK=0 US (APENAS SUJAS) | CHECKSUM=OK`
+
