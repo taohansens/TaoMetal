@@ -39,6 +39,9 @@ echo "Usando firmware UEFI: $OVMF_CODE"
 echo "[2/4] Compilando Bootloader UEFI (tao_bootloader.efi)..."
 (cd bootloader && cargo build --release)
 
+echo "[2.5/4] Compilando App User-Space Ring 3 (hello.bin)..."
+(cd apps/hello_app && cargo build --release && objcopy -O binary target/x86_64-unknown-none/release/hello_app hello.bin)
+
 echo "[3/4] Compilando Kernel Bare-Metal (kernel.elf)..."
 (cd kernel && cargo build --release)
 
@@ -81,7 +84,7 @@ qemu-system-x86_64 \
     -device ahci,id=ahci \
     -drive id=sata0,file=tao_sata.img,if=none,format=raw \
     -device ide-hd,drive=sata0,bus=ahci.0 \
-    -netdev user,id=net0 \
+    -netdev user,id=net0,hostfwd=tcp::8080-:80 \
     -device e1000,netdev=net0 \
     -smp 4 \
     -m 256M \

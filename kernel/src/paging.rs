@@ -184,6 +184,8 @@ pub fn map_user_sandbox(code_phys: u64, ring_phys: u64, stack_phys: u64) {
 
         let pd_addr = mem::alloc_frame().expect("Sem frame para User PD");
         let pt_addr = mem::alloc_frame().expect("Sem frame para User PT");
+        core::ptr::write_bytes(pd_addr as *mut u8, 0, 4096);
+        core::ptr::write_bytes(pt_addr as *mut u8, 0, 4096);
         *pdpt.add(64) = pd_addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
 
         let pd = pd_addr as *mut u64;

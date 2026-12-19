@@ -189,7 +189,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'DNS', 'RING3', 'INSTALL', 'RUN', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -206,8 +206,98 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, MMAP, TYPED, PING, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS, MMAP, TYPED, PING, DNS <HOST>, RING3 [FAULT], INSTALL, RUN <APP>, CLEAR, REBOOT");
                             });
+                        }
+                        "install" => {
+                            const HELLO_BIN: &[u8] = include_bytes!("../../apps/hello_app/hello.bin");
+                            if taofs::list().is_err() {
+                                let _ = taofs::format();
+                            }
+                            match taofs::put("hello.bin", HELLO_BIN) {
+                                Ok((gen, lba, _)) => fb::with_console(|c| {
+                                    c.set_fg(0x004ADE80);
+                                    let _ = writeln!(
+                                        c,
+                                        "[INSTALL] HELLO.BIN ({}B) GRAVADO NO TAOFS (GEN={}, LBA={})",
+                                        HELLO_BIN.len(), gen, lba
+                                    );
+                                }),
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[INSTALL] ERRO: {}", e);
+                                }),
+                            }
+                        }
+                        s if s == "run" || s.starts_with("run ") => {
+                            let app = s.strip_prefix("run").unwrap_or("").trim();
+                            let app = if app.is_empty() { "hello.bin" } else { app };
+                            match taofs::get(app) {
+                                Ok((bytes, lba)) => {
+                                    fb::with_console(|c| {
+                                        c.set_fg(0x0038BDF8);
+                                        let _ = writeln!(c, "[EXEC] CARREGANDO '{}' DO TAOFS (LBA={}, {}B) -> RING 3...", app, lba, bytes.len());
+                                    });
+                                    match uring::run_user_code(&bytes) {
+                                        Ok(uring::UserRunOutcome::Exited(code)) => fb::with_console(|c| {
+                                            c.set_fg(0x004ADE80);
+                                            let _ = writeln!(c, "[EXEC] '{}' ENCERROU COM EXIT_CODE={}", app, code);
+                                        }),
+                                        Ok(uring::UserRunOutcome::Faulted { vector, rip }) => fb::with_console(|c| {
+                                            c.set_fg(0x00FACC15);
+                                            let _ = writeln!(c, "[EXEC] '{}' MORTALIZADO POR FALHA #{} EM RIP=0X{:X}", app, vector, rip);
+                                        }),
+                                        Err(e) => fb::with_console(|c| {
+                                            c.set_fg(0x00F87171);
+                                            let _ = writeln!(c, "[EXEC] ERRO: {}", e);
+                                        }),
+                                    }
+                                }
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[EXEC] ERRO LENDO '{}': {} (USE 'INSTALL')", app, e);
+                                }),
+                            }
+                        }
+                        s if s == "ring3" || s.starts_with("ring3 ") => {
+                            let arg = s.strip_prefix("ring3").unwrap_or("").trim();
+                            let trigger_fault = arg == "fault";
+                            match uring::run_builtin_sandbox(trigger_fault) {
+                                Ok(uring::UserRunOutcome::Exited(code)) => fb::with_console(|c| {
+                                    c.set_fg(0x004ADE80);
+                                    let _ = writeln!(c, "[KERNEL] PROCESSO RING 3 ENCERROU COM EXIT_CODE={}", code);
+                                }),
+                                Ok(uring::UserRunOutcome::Faulted { vector, rip }) => fb::with_console(|c| {
+                                    c.set_fg(0x00FACC15);
+                                    let _ = writeln!(
+                                        c,
+                                        "[KERNEL ISOLAMENTO] PROCESSO RING 3 MORTALIZADO POR FALHA #{} EM RIP=0X{:X} (KERNEL INTACTO!)",
+                                        vector, rip
+                                    );
+                                }),
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[RING 3] ERRO: {}", e);
+                                }),
+                            }
+                        }
+                        s if s == "dns" || s.starts_with("dns ") => {
+                            let host = s.strip_prefix("dns").unwrap_or("").trim();
+                            let host = if host.is_empty() { "google.com" } else { host };
+                            match net::resolve_dns(host) {
+                                Ok((ip, us)) => fb::with_console(|c| {
+                                    c.set_fg(0x004ADE80);
+                                    let _ = writeln!(
+                                        c,
+                                        "[DNS UDP] {} -> {}.{}.{}.{} ({} US)",
+                                        host, ip[0], ip[1], ip[2], ip[3], us
+                                    );
+                                }),
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[DNS UDP] ERRO: {}", e);
+                                }),
+                            }
                         }
                         "ping" => {
                             match net::ping_gateway() {

@@ -300,6 +300,15 @@ pub extern "C" fn tao_metal_try_cow_pf(cr2: u64) -> u8 {
 
 #[no_mangle]
 pub extern "C" fn tao_metal_exception_handler(frame: &ExceptionFrame) {
+    // Se a falha veio de Ring 3 (CS & 3 == 3), mata só o processo faltoso e preserva o Kernel!
+    if (frame.cs & 3) == 3 {
+        serial_println!(
+            "[TaoOS Ring3 FAULT] Vetor {} em RIP=0x{:016x} ERR=0x{:x} -> Processo encerrado!",
+            frame.vector, frame.rip, frame.error_code
+        );
+        crate::uring::abort_user_process(frame.vector, frame.rip);
+    }
+
     let name = match frame.vector {
         0 => "#DE (Divide Error)",
         6 => "#UD (Invalid Opcode)",
