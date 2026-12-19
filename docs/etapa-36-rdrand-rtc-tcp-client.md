@@ -13,3 +13,7 @@ Nesta etapa preparamos toda a infraestrutura de kernel necessária para conexõe
 ## Comandos no Shell
 - `rtc`: exibe data/hora do CMOS RTC e testa `RDRAND` de hardware.
 - `curl <host>`: executa `DNS + TCP + HTTP GET` real na internet (ex: `curl example.com`).
+
+## Resultado observado (QEMU + KVM + Internet real)
+- `RTC`: `DATA=2026-12-19 16:56:49 UTC | RDRAND=HW (0XE2A0FB031E011121)`
+- `CURL GOOGLE.COM`: `(172.217.29.238) -> 792B EM 63756 US` (`HTTP/1.1 301 MOVED PERMANENTLY`, `DATE: SAT, 19 DEC 2026 16:56:57 GMT`)
