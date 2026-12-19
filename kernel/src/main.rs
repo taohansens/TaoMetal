@@ -169,23 +169,23 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                                 vmx::VmxStatus::NotSupported => {
                                     fb::with_console(|c| {
                                         c.set_fg(0x00FACC15);
-                                        let _ = writeln!(c, "[VMX] CPU ATUAL NAO EXPOSE INTEL VT-X (VMX=NO).");
-                                        let _ = writeln!(c, "      RODE EM PC REAL INTEL OU QEMU COM KVM PARA VMLAUNCH.");
+                                        let _ = writeln!(c, "[VMX/SVM] CPU ATUAL NAO EXPOSE VT-X OU AMD-V.");
+                                        let _ = writeln!(c, "          RODE DIRETO NO PENDRIVE (RYZEN/INTEL REAL)!");
                                     });
                                 }
                                 vmx::VmxStatus::BiosLocked => {
                                     fb::with_console(|c| {
                                         c.set_fg(0x00F87171);
-                                        let _ = writeln!(c, "[VMX] INTEL VT-X BLOQUEADO PELA BIOS/UEFI (FEATURE_CONTROL).");
+                                        let _ = writeln!(c, "[VMX/SVM] VIRTUALIZACAO DESABILITADA NA BIOS/UEFI.");
                                     });
                                 }
-                                vmx::VmxStatus::Launched { exit_reason } => {
+                                vmx::VmxStatus::Launched { vendor, exit_reason } => {
                                     fb::with_console(|c| {
                                         c.set_fg(0x004ADE80);
                                         let _ = writeln!(
                                             c,
-                                            "[VMX] VMLAUNCH OK! MICROVM NATIVA EXECUTOU VMCALL (EXIT REASON={})",
-                                            exit_reason
+                                            "[{}] VMLAUNCH/VMRUN OK! MICROVM EXIT REASON=0X{:X}",
+                                            vendor, exit_reason
                                         );
                                     });
                                 }

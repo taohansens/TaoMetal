@@ -1,15 +1,17 @@
-# Etapa 18 — Hypervisor Bare-Metal Nativo (`Intel VT-x / VMX`)
+# Etapa 18 — Hypervisor Bare-Metal Nativo (`Intel VT-x / VMX` e `AMD-V / SVM`)
 
 **Arquivos principais:**
-- `kernel/src/vmx.rs` (`VMXON`, `VMCLEAR`, `VMPTRLD`, `VMCS`, `VMLAUNCH`, `VMXOFF`)
+- `kernel/src/vmx.rs` (`VMXON`/`VMLAUNCH` para Intel e `VMCB`/`VMRUN` para AMD)
 - `kernel/src/main.rs` (comando `vmx`)
 
 ---
 
-## 1. Unificando `TaoMetal` + `TaoWorker` direto no Silício
-No projeto `TaoWorker`, o Linux/KVM fazia o papel de *Hypervisor* (Ring -1). Agora o próprio **TaoOS (`TaoMetal`)** implementa as instruções nativas de virtualização da Intel:
-1. Verifica `CPUID.1:ECX[5]` (`VMX`) e destrava `IA32_FEATURE_CONTROL` (`0x3A`).
-2. Ajusta `CR0`/`CR4` com os bits fixos de VMX e liga `CR4.VMXE` (bit 13).
-3. Aloca as regiões **VMXON** e **VMCS** (4 KB) preenchidas com o `RevisionID` de `IA32_VMX_BASIC` (`0x480`).
-4. Executa `vmxon` → `vmclear` → `vmptrld` → `vmwrite` (configurando Guest 64-bits + Host `vmx_exit_stub`) → **`vmlaunch`**.
-5. A MicroVM executa `vmcall` em *VMX Non-Root Mode*, gera `VMExit` (`reason = 18`), retorna ao `vmx_exit_stub` e finaliza com `vmxoff`!
+## 1. Unificando `TaoMetal` + `TaoWorker` direto no Silício (Intel & AMD)
+No projeto `TaoWorker`, o Linux/KVM fazia o papel de *Hypervisor* (Ring -1). Agora o próprio **TaoOS (`TaoMetal`)** implementa as instruções nativas de virtualização tanto da **Intel** quanto da **AMD**:
+- **Intel VT-x (`VMX`)**: `VMXON` → `VMCLEAR` → `VMPTRLD` → `VMCS` 64-bits → **`VMLAUNCH`** → `VMCALL` (`Exit Reason = 18`) → `VMXOFF`.
+- **AMD-V (`SVM`)**: `EFER.SVME` → `HSAVE` (`0xC001_0117`) → `VMCB` (`ASID=1`, estado 64-bits) → **`VMRUN`** → `VMMCALL` (`Exit Code = 0x81`).
+
+### Resultado Observado (`AMD Ryzen 7 5800X` via KVM Nested)
+- **`[AMD-V SVM] VMLAUNCH/VMRUN OK! MICROVM EXIT REASON=0X81`** (`0x81` = `VMEXIT_VMMCALL` oficial do manual AMD64!)
+
+

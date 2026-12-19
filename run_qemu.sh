@@ -54,7 +54,16 @@ echo "Imagem bootavel pronta: tao_os.img"
 echo "Iniciando QEMU + OVMF (Pressione Ctrl+A depois X para sair)"
 echo "========================================================"
 
+KVM_ARGS=""
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    echo "KVM detectado! Habilitando aceleracao por hardware (-enable-kvm -cpu host)..."
+    KVM_ARGS="-enable-kvm -cpu host"
+else
+    echo "Aviso: /dev/kvm indisponivel; rodando QEMU em modo emulado."
+fi
+
 qemu-system-x86_64 \
+    $KVM_ARGS \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive format=raw,file=tao_os.img \
     -smp 4 \

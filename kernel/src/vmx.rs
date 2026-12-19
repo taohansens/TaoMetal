@@ -2,6 +2,9 @@ use crate::mem;
 use core::arch::{asm, global_asm};
 
 const IA32_FEATURE_CONTROL: u32 = 0x3A;
+const IA32_EFER: u32 = 0xC000_0080;
+const AMD_VM_CR: u32 = 0xC001_0114;
+const AMD_VM_HSAVE_PA: u32 = 0xC001_0117;
 const IA32_VMX_BASIC: u32 = 0x480;
 const IA32_VMX_PINBASED_CTLS: u32 = 0x481;
 const IA32_VMX_PROCBASED_CTLS: u32 = 0x482;
@@ -61,6 +64,38 @@ fn has_vmx() -> bool {
     (ecx & (1 << 5)) != 0
 }
 
+#[inline]
+fn has_svm() -> bool {
+    let max_ext: u32;
+    let ecx: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "mov eax, 0x80000000",
+            "cpuid",
+            "pop rbx",
+            out("eax") max_ext,
+            out("ecx") _,
+            out("edx") _,
+            options(nomem, preserves_flags)
+        );
+        if max_ext < 0x8000_0001 {
+            return false;
+        }
+        asm!(
+            "push rbx",
+            "mov eax, 0x80000001",
+            "cpuid",
+            "pop rbx",
+            out("ecx") ecx,
+            out("eax") _,
+            out("edx") _,
+            options(nomem, preserves_flags)
+        );
+    }
+    (ecx & (1 << 2)) != 0
+}
+
 fn adjust_controls(val: u64, msr: u64) -> u64 {
     let allowed0 = msr & 0xFFFF_FFFF;
     let allowed1 = msr >> 32;
@@ -73,15 +108,51 @@ extern "C" {
     fn vmx_guest_payload();
     fn vmx_launch_trampoline();
     fn vmx_exit_stub();
+    fn svm_guest_payload();
+    fn svm_run_trampoline(vmcb_phys: u64, host_vmcb_phys: u64);
 }
 
 global_asm!(
     r#"
     .global vmx_guest_payload
     vmx_guest_payload:
-        // Roda dentro do VMX Non-Root Mode (MicroVM nativa no hardware!)
+        // Roda dentro do VMX Non-Root Mode (MicroVM nativa no hardware Intel!)
         vmcall
         hlt
+
+    .global svm_guest_payload
+    svm_guest_payload:
+        // Roda dentro do AMD-V Guest Mode (MicroVM nativa no hardware AMD!)
+        vmmcall
+        hlt
+
+    .global svm_run_trampoline
+    svm_run_trampoline:
+        // RDI = guest vmcb_phys, RSI = host_vmcb_phys
+        push rbx
+        push rbp
+        push r12
+        push r13
+        push r14
+        push r15
+        // Salva estado extra do Host (TR, STAR, LSTAR, FMASK, FS/GS)
+        mov rax, rsi
+        vmsave rax
+        // Executa a MicroVM
+        mov rax, rdi
+        vmload rax
+        vmrun rax
+        // Restaura estado extra do Host e reabilita GIF (stgi) para o teclado voltar a funcionar!
+        mov rax, rsi
+        vmload rax
+        stgi
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop rbp
+        pop rbx
+        ret
 
     .global vmx_launch_trampoline
     vmx_launch_trampoline:
@@ -121,12 +192,71 @@ global_asm!(
 pub enum VmxStatus {
     NotSupported,
     BiosLocked,
-    Launched { exit_reason: u64 },
+    Launched { vendor: &'static str, exit_reason: u64 },
 }
 
-/// Inicializa o Hypervisor Bare-Metal nativo (Intel VT-x):
-/// VMXON -> VMCLEAR -> VMPTRLD -> VMCS 64-bits -> VMLAUNCH -> VMExit (VMCALL) -> VMXOFF.
+unsafe fn launch_amd_svm() -> VmxStatus {
+    let vm_cr = rdmsr(AMD_VM_CR);
+    if (vm_cr & (1 << 4)) != 0 {
+        return VmxStatus::BiosLocked; // SVMDIS=1 na BIOS/UEFI
+    }
+
+    let efer = rdmsr(IA32_EFER) | (1 << 12); // EFER.SVME = 1
+    wrmsr(IA32_EFER, efer);
+
+    let hsave_phys = mem::alloc_frame().expect("Sem frame HSAVE");
+    wrmsr(AMD_VM_HSAVE_PA, hsave_phys);
+
+    let vmcb = mem::alloc_frame().expect("Sem frame VMCB");
+    let host_vmcb = mem::alloc_frame().expect("Sem frame Host VMCB");
+    let guest_stack = mem::alloc_frame().expect("Sem frame Guest Stack") + 4096;
+
+    // Control Area: Intercepta VMRUN + VMMCALL (offset 0x010), ASID=1 (offset 0x058)
+    *((vmcb + 0x010) as *mut u32) = 0x3;
+    *((vmcb + 0x058) as *mut u32) = 1;
+
+    let mut cr0: u64;
+    let mut cr3: u64;
+    let mut cr4: u64;
+    asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+    asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
+    asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+
+    // State Save Area (0x400..)
+    let write_seg = |off: u64, sel: u16, attr: u16| {
+        *((vmcb + off) as *mut u16) = sel;
+        *((vmcb + off + 2) as *mut u16) = attr;
+        *((vmcb + off + 4) as *mut u32) = 0xFFFF_FFFF;
+        *((vmcb + off + 8) as *mut u64) = 0;
+    };
+    write_seg(0x400, 0x10, 0x0093); // ES
+    write_seg(0x410, 0x08, 0x029B); // CS (64-bit)
+    write_seg(0x420, 0x10, 0x0093); // SS
+    write_seg(0x430, 0x10, 0x0093); // DS
+
+    *((vmcb + 0x4D0) as *mut u64) = efer;
+    *((vmcb + 0x548) as *mut u64) = cr4;
+    *((vmcb + 0x550) as *mut u64) = cr3;
+    *((vmcb + 0x558) as *mut u64) = cr0;
+    *((vmcb + 0x570) as *mut u64) = 0x2;
+    *((vmcb + 0x578) as *mut u64) = svm_guest_payload as *const () as u64;
+    *((vmcb + 0x5D8) as *mut u64) = guest_stack;
+
+    svm_run_trampoline(vmcb, host_vmcb);
+
+    let exit_code = *((vmcb + 0x070) as *const u64);
+    VmxStatus::Launched {
+        vendor: "AMD-V SVM",
+        exit_reason: exit_code,
+    }
+}
+
+/// Inicializa o Hypervisor Bare-Metal nativo (Intel VT-x ou AMD-V SVM):
+/// Executa uma MicroVM nativa direto no silício e captura o VMExit (VMCALL/VMMCALL).
 pub fn probe_and_launch_vm() -> VmxStatus {
+    if has_svm() {
+        return unsafe { launch_amd_svm() };
+    }
     if !has_vmx() {
         return VmxStatus::NotSupported;
     }
@@ -203,6 +333,9 @@ pub fn probe_and_launch_vm() -> VmxStatus {
         let reason = vmread(0x4402) & 0xFFFF; // VM_EXIT_REASON
         asm!("vmxoff", options(nostack));
 
-        VmxStatus::Launched { exit_reason: reason }
+        VmxStatus::Launched {
+            vendor: "INTEL VT-X",
+            exit_reason: reason,
+        }
     }
 }
