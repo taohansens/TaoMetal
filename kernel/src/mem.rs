@@ -231,6 +231,7 @@ pub fn alloc_frame() -> Option<u64> {
 }
 
 /// Libera 1 Frame físico de 4 KB em O(1) devolvendo o bit para o Bitmap
+#[allow(dead_code)]
 pub fn free_frame(addr: u64) {
     unsafe {
         if let Some(alloc) = (&mut *core::ptr::addr_of_mut!(FRAME_ALLOC)).as_mut() {

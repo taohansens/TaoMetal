@@ -118,7 +118,7 @@ pub extern "C" fn ap_main(apic_id: u64) -> ! {
 
     AP_ACK.store(true, Ordering::Release);
 
-    // Habilita interrupções (Timer Tickless + Wake IPI) e processa fila paralela / SQPOLL sob demanda
+    // Habilita interrupções (Timer Tickless + Wake IPI) e aguarda trabalho em 0% de CPU
     unsafe { asm!("sti"); }
     ap_idle_loop(apic_id as usize);
 }
@@ -127,7 +127,6 @@ pub extern "C" fn ap_main(apic_id: u64) -> ! {
 #[no_mangle]
 pub extern "C" fn ap_recovery_entry() -> ! {
     let apic_id = crate::apic::current_apic_id();
-    crate::watchdog::mark_healed();
     ap_idle_loop(apic_id);
 }
 
@@ -135,9 +134,7 @@ fn ap_idle_loop(apic_id: usize) -> ! {
     loop {
         crate::hotpatch::check_quiescent_barrier();
         crate::cfd::poll(apic_id);
-        crate::workqueue::worker_poll(apic_id);
         crate::uring::sqpoll_service_poll(apic_id);
-        crate::watchdog::check_hang_injection(apic_id);
         unsafe { asm!("hlt"); }
     }
 }

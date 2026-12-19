@@ -99,6 +99,7 @@ pub unsafe fn init_tickless_timer() {
 }
 
 /// Agenda 1 única interrupção futura (One-Shot) no Timer LAPIC deste núcleo e volta para Tickless depois.
+#[allow(dead_code)]
 pub unsafe fn schedule_oneshot_timer(ticks: u32) {
     let base = LAPIC_BASE.load(Ordering::Relaxed);
     lapic_write(base, 0x3E0, 0x3);  // Divide by 16
@@ -107,6 +108,7 @@ pub unsafe fn schedule_oneshot_timer(ticks: u32) {
 }
 
 /// Envia um IPI (All-Excluding-Self, vetor 0x22) para acordar todos os APs instantaneamente do `hlt`.
+#[allow(dead_code)]
 pub unsafe fn wake_all_aps() {
     let base = LAPIC_BASE.load(Ordering::Relaxed);
     lapic_write(base, 0x310, 0);
@@ -114,13 +116,15 @@ pub unsafe fn wake_all_aps() {
 }
 
 /// Envia um IPI direcionado apenas ao núcleo dono do dado quente na cache L1/L2.
+#[allow(dead_code)]
 pub unsafe fn send_ipi(target_apic_id: usize, vector: u8) {
     let base = LAPIC_BASE.load(Ordering::Relaxed);
     lapic_write(base, 0x310, (target_apic_id as u32) << 24);
     lapic_write(base, 0x300, 0x0000_4000 | (vector as u32));
 }
 
-/// Envia uma NMI (Non-Maskable Interrupt) para o núcleo alvo, capaz de interromper até `cli; loop {}`!
+/// Envia uma NMI (Non-Maskable Interrupt) para o núcleo alvo.
+#[allow(dead_code)]
 pub unsafe fn send_nmi(target_apic_id: usize) {
     let base = LAPIC_BASE.load(Ordering::Relaxed);
     lapic_write(base, 0x310, (target_apic_id as u32) << 24);

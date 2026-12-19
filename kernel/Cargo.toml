@@ -5,5 +5,4 @@ edition = "2021"
 
 [dependencies]
 tao_common = { path = "../common" }
-tao_sip_worker = { path = "../sip_worker" }
 linked_list_allocator = "0.10.5"

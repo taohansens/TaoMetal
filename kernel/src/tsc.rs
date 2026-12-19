@@ -56,11 +56,13 @@ pub fn mhz() -> u64 {
     TSC_KHZ.load(Ordering::Relaxed) / 1000
 }
 
+#[allow(dead_code)]
 pub fn cycles_to_ns(cycles: u64) -> u64 {
     let khz = TSC_KHZ.load(Ordering::Relaxed);
     (cycles.saturating_mul(1_000_000)) / khz
 }
 
+#[allow(dead_code)]
 pub fn cycles_to_us(cycles: u64) -> u64 {
     let khz = TSC_KHZ.load(Ordering::Relaxed);
     (cycles.saturating_mul(1_000)) / khz

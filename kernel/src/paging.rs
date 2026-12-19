@@ -7,6 +7,7 @@ const IA32_EFER: u32 = 0xC000_0080;
 
 const PAGE_PRESENT: u64 = 1 << 0;
 const PAGE_WRITABLE: u64 = 1 << 1;
+#[allow(dead_code)]
 const PAGE_USER: u64 = 1 << 2;
 const PAGE_PWT: u64 = 1 << 3;
 const PAGE_PCD: u64 = 1 << 4;
@@ -165,11 +166,8 @@ pub fn init(info: &BootInfo, heap_start: u64, heap_size: u64) -> PagingSummary {
     }
 }
 
-/// Mapeia 3 páginas de 4 KB isoladas em Ring 3 no endereço virtual 0x10_0000_0000 (PDPT[64]):
-/// - 0x10_0000_0000: User Code (Executável, Read-Only, User)
-/// - 0x10_0000_1000: TaoRing SQ/CQ compartilhado (RW, NX, User)
-/// - 0x10_0000_2000: Guard Page (Não-mapeada)
-/// - 0x10_0000_3000: User Stack (RW, NX, User)
+/// Mapeia páginas isoladas em Ring 3 no endereço virtual `0x10_0000_0000` (PDPT[64]).
+#[allow(dead_code)]
 pub fn map_user_sandbox(code_phys: u64, ring_phys: u64, stack_phys: u64) {
     unsafe {
         let pml4_addr = *core::ptr::addr_of!(KERNEL_PML4_PHYS);
@@ -180,7 +178,6 @@ pub fn map_user_sandbox(code_phys: u64, ring_phys: u64, stack_phys: u64) {
         let pml4 = pml4_addr as *mut u64;
         let pdpt = pdpt_addr as *mut u64;
 
-        // Permite User traversal em PML4[0] e PDPT[64] (0x10_0000_0000 = 64 GB)
         *pml4.add(0) |= PAGE_USER;
 
         let pd_addr = mem::alloc_frame().expect("Sem frame para User PD");
@@ -191,18 +188,17 @@ pub fn map_user_sandbox(code_phys: u64, ring_phys: u64, stack_phys: u64) {
         *pd.add(0) = pt_addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
 
         let pt = pt_addr as *mut u64;
-        *pt.add(0) = code_phys | PAGE_PRESENT | PAGE_USER; // Read-Only + Executável
+        *pt.add(0) = code_phys | PAGE_PRESENT | PAGE_USER;
         *pt.add(1) = ring_phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX;
-        *pt.add(2) = 0; // Guard Page!
+        *pt.add(2) = 0;
         *pt.add(3) = stack_phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX;
 
-        // Atualiza TLB recarregando CR3
         asm!("mov cr3, {}", in(reg) pml4_addr, options(nostack));
     }
 }
 
-/// Mapeia 16 páginas de 4 KB (64 KB) em `0x20_0000_0000` (PDPT[128]) para Snapshotting CoW
-/// e retorna o ponteiro da Page Table (PT) para manipulação direta dos bits RW e Dirty.
+/// Mapeia 16 páginas de 4 KB (64 KB) em `0x20_0000_0000` (PDPT[128]) para Snapshotting CoW.
+#[allow(dead_code)]
 pub fn map_cow_region(phys_pages: &[u64; 16]) -> *mut u64 {
     unsafe {
         let pml4_addr = *core::ptr::addr_of!(KERNEL_PML4_PHYS);
