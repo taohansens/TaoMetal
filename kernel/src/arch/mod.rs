@@ -1,0 +1,10 @@
+pub mod acpi;
+pub mod apic;
+pub mod entropy;
+pub mod gdt;
+pub mod idt;
+pub mod paging;
+pub mod pmu;
+pub mod smp;
+pub mod tsc;
+pub mod vmx;
