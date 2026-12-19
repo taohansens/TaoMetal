@@ -39,8 +39,9 @@ echo "Usando firmware UEFI: $OVMF_CODE"
 echo "[2/4] Compilando Bootloader UEFI (tao_bootloader.efi)..."
 (cd bootloader && cargo build --release)
 
-echo "[2.5/4] Compilando App User-Space Ring 3 (hello.bin)..."
+echo "[2.5/4] Compilando Apps User-Space Ring 3 (hello.bin, httpd.bin)..."
 (cd apps/hello_app && cargo build --release && objcopy -O binary target/x86_64-unknown-none/release/hello_app hello.bin)
+(cd apps/httpd_app && cargo build --release && objcopy -O binary target/x86_64-unknown-none/release/httpd_app httpd.bin)
 
 echo "[3/4] Compilando Kernel Bare-Metal (kernel.elf)..."
 (cd kernel && cargo build --release)

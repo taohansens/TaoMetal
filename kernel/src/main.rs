@@ -211,22 +211,25 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                         }
                         "install" => {
                             const HELLO_BIN: &[u8] = include_bytes!("../../apps/hello_app/hello.bin");
+                            const HTTPD_BIN: &[u8] = include_bytes!("../../apps/httpd_app/httpd.bin");
                             if taofs::list().is_err() {
                                 let _ = taofs::format();
                             }
-                            match taofs::put("hello.bin", HELLO_BIN) {
-                                Ok((gen, lba, _)) => fb::with_console(|c| {
-                                    c.set_fg(0x004ADE80);
-                                    let _ = writeln!(
-                                        c,
-                                        "[INSTALL] HELLO.BIN ({}B) GRAVADO NO TAOFS (GEN={}, LBA={})",
-                                        HELLO_BIN.len(), gen, lba
-                                    );
-                                }),
-                                Err(e) => fb::with_console(|c| {
-                                    c.set_fg(0x00F87171);
-                                    let _ = writeln!(c, "[INSTALL] ERRO: {}", e);
-                                }),
+                            for (name, bin) in [("hello.bin", HELLO_BIN), ("httpd.bin", HTTPD_BIN)] {
+                                match taofs::put(name, bin) {
+                                    Ok((gen, lba, _)) => fb::with_console(|c| {
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(
+                                            c,
+                                            "[INSTALL] {} ({}B) GRAVADO NO TAOFS (GEN={}, LBA={})",
+                                            name, bin.len(), gen, lba
+                                        );
+                                    }),
+                                    Err(e) => fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[INSTALL] {} ERRO: {}", name, e);
+                                    }),
+                                }
                             }
                         }
                         s if s == "run" || s.starts_with("run ") => {

@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use crate::{fb, mem, paging, tsc};
+use crate::{fb, mem, net, paging, tsc};
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -93,9 +93,13 @@ global_asm!(
         push r13
         push r14
         push r15
+        push r8
+        push r9
+        push r10
         push rdi
         push rsi
         push rdx
+        sub rsp, 8
 
         // Converte ABI: rax=num, rdi=arg1, rsi=arg2 -> rdi=num, rsi=arg1, rdx=arg2
         mov rdx, rsi
@@ -103,9 +107,13 @@ global_asm!(
         mov rdi, rax
         call tao_metal_syscall
 
+        add rsp, 8
         pop rdx
         pop rsi
         pop rdi
+        pop r10
+        pop r9
+        pop r8
         pop r15
         pop r14
         pop r13
@@ -212,6 +220,35 @@ pub extern "C" fn tao_metal_syscall(num: u64, arg1: u64, arg2: u64) -> u64 {
         }
         // SYS_TIME_US()
         2 => tsc::cycles_to_us(tsc::read_tsc()),
+        // SYS_TCP_ACCEPT_HTTP(user_buf, max_len) -> bytes recebidos (0 = sair)
+        10 => {
+            let max_len = arg2.min(512);
+            if !is_valid_user_range(arg1, max_len) {
+                return 0;
+            }
+            let mut kbuf = [0u8; 512];
+            unsafe { asm!("sti"); }
+            let n = net::tcp_accept_payload(&mut kbuf[..max_len as usize]);
+            unsafe { asm!("cli"); }
+            if n > 0 {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(kbuf.as_ptr(), arg1 as *mut u8, n);
+                }
+            }
+            n as u64
+        }
+        // SYS_TCP_REPLY_HTTP(user_buf, len)
+        11 => {
+            if !is_valid_user_range(arg1, arg2) {
+                return u64::MAX;
+            }
+            let n = (arg2 as usize).min(512);
+            let mut kbuf = [0u8; 512];
+            unsafe {
+                core::ptr::copy_nonoverlapping(arg1 as *const u8, kbuf.as_mut_ptr(), n);
+            }
+            if net::tcp_reply_and_close(&kbuf[..n]) { n as u64 } else { u64::MAX }
+        }
         // SYS_EXIT(code)
         60 => unsafe {
             *core::ptr::addr_of_mut!(LAST_EXIT_CODE) = arg1;

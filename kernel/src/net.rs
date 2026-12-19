@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use crate::{e1000, tsc};
+use crate::{e1000, keyboard, tsc};
 use alloc::vec::Vec;
 
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];
@@ -248,4 +248,178 @@ pub fn resolve_dns(domain: &str) -> Result<([u8; 4], u64), &'static str> {
         core::hint::spin_loop();
     }
     Err("Timeout na consulta DNS")
+}
+
+struct TcpSession {
+    cli_mac: [u8; 6],
+    cli_ip: [u8; 4],
+    cli_port: u16,
+    seq_base: u32,
+    ack_num: u32,
+}
+
+static mut LAST_TCP_SESSION: TcpSession = TcpSession {
+    cli_mac: [0; 6],
+    cli_ip: [0; 4],
+    cli_port: 0,
+    seq_base: 0x1000_0000,
+    ack_num: 0,
+};
+
+fn handle_arp_and_icmp_reply(our_mac: [u8; 6], rx: &[u8]) {
+    if rx.len() >= 42 && rx[12] == 0x08 && rx[13] == 0x06 && rx[20] == 0 && rx[21] == 1 {
+        if rx[38..42] == OUR_IP {
+            let mut reply = [0u8; 42];
+            reply[0..6].copy_from_slice(&rx[6..12]);
+            reply[6..12].copy_from_slice(&our_mac);
+            reply[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
+            reply[14..16].copy_from_slice(&1u16.to_be_bytes());
+            reply[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
+            reply[18] = 6;
+            reply[19] = 4;
+            reply[20..22].copy_from_slice(&2u16.to_be_bytes());
+            reply[22..28].copy_from_slice(&our_mac);
+            reply[28..32].copy_from_slice(&OUR_IP);
+            reply[32..38].copy_from_slice(&rx[22..28]);
+            reply[38..42].copy_from_slice(&rx[28..32]);
+            let _ = e1000::send_packet(&reply);
+        }
+    } else if rx.len() >= 42
+        && rx[12] == 0x08
+        && rx[13] == 0x00
+        && rx[23] == 1
+        && rx[30..34] == OUR_IP
+        && rx[34] == 8
+    {
+        let mut reply = [0u8; 1600];
+        let copy_len = rx.len().min(reply.len());
+        reply[..copy_len].copy_from_slice(&rx[..copy_len]);
+        reply[0..6].copy_from_slice(&rx[6..12]);
+        reply[6..12].copy_from_slice(&our_mac);
+        reply[26..30].copy_from_slice(&OUR_IP);
+        reply[30..34].copy_from_slice(&rx[26..30]);
+        reply[24..26].copy_from_slice(&[0, 0]);
+        let ip_csum = internet_checksum(&reply[14..34]);
+        reply[24..26].copy_from_slice(&ip_csum.to_be_bytes());
+
+        reply[34] = 0;
+        reply[36..38].copy_from_slice(&[0, 0]);
+        let icmp_csum = internet_checksum(&reply[34..copy_len]);
+        reply[36..38].copy_from_slice(&icmp_csum.to_be_bytes());
+        let _ = e1000::send_packet(&reply[..copy_len]);
+    }
+}
+
+fn send_tcp_segment(
+    our_mac: [u8; 6],
+    dst_mac: [u8; 6],
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+) {
+    let tcp_len = 20 + payload.len();
+    let total_len = 14 + 20 + tcp_len;
+    let mut pkt = [0u8; 1600];
+
+    pkt[0..6].copy_from_slice(&dst_mac);
+    pkt[6..12].copy_from_slice(&our_mac);
+    pkt[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    build_ipv4_header(&mut pkt[14..34], 6, dst_ip, tcp_len);
+
+    let tcp = &mut pkt[34..34 + tcp_len];
+    tcp[0..2].copy_from_slice(&80u16.to_be_bytes());
+    tcp[2..4].copy_from_slice(&dst_port.to_be_bytes());
+    tcp[4..8].copy_from_slice(&seq.to_be_bytes());
+    tcp[8..12].copy_from_slice(&ack.to_be_bytes());
+    tcp[12] = 5 << 4;
+    tcp[13] = flags;
+    tcp[14..16].copy_from_slice(&65535u16.to_be_bytes());
+    tcp[20..20 + payload.len()].copy_from_slice(payload);
+
+    let csum = transport_checksum(OUR_IP, dst_ip, 6, tcp);
+    tcp[16..18].copy_from_slice(&csum.to_be_bytes());
+    let _ = e1000::send_packet(&pkt[..total_len]);
+}
+
+/// Primitiva de transporte TCP (Ring 0): aceita conexão na porta 80 e entrega o payload
+/// para o serviço em Ring 3. Retorna `0` se o usuário pressionar uma tecla para sair.
+pub fn tcp_accept_payload(out: &mut [u8]) -> usize {
+    let our_mac = match e1000::mac_address() {
+        Some(m) => m,
+        None => return 0,
+    };
+    let mut rx = [0u8; 1600];
+    loop {
+        if keyboard::pop_char().is_some() {
+            return 0;
+        }
+        if let Some(len) = e1000::recv_packet(&mut rx) {
+            handle_arp_and_icmp_reply(our_mac, &rx[..len]);
+            if len >= 54 && rx[12] == 0x08 && rx[13] == 0x00 && rx[23] == 6 && rx[30..34] == OUR_IP {
+                let dst_port = u16::from_be_bytes([rx[36], rx[37]]);
+                if dst_port != 80 {
+                    continue;
+                }
+                let mut cli_mac = [0u8; 6];
+                cli_mac.copy_from_slice(&rx[6..12]);
+                let mut cli_ip = [0u8; 4];
+                cli_ip.copy_from_slice(&rx[26..30]);
+                let cli_port = u16::from_be_bytes([rx[34], rx[35]]);
+                let cli_seq = u32::from_be_bytes([rx[38], rx[39], rx[40], rx[41]]);
+                let tcp_hdr_len = ((rx[46] >> 4) as usize) * 4;
+                let flags = rx[47];
+                let ip_total = u16::from_be_bytes([rx[16], rx[17]]) as usize;
+                let payload_start = 34 + tcp_hdr_len;
+                let payload_end = (14 + ip_total).min(len);
+
+                unsafe {
+                    let sess = &mut *core::ptr::addr_of_mut!(LAST_TCP_SESSION);
+                    if (flags & 0x02) != 0 {
+                        sess.seq_base = sess.seq_base.wrapping_add(0x10000);
+                        send_tcp_segment(our_mac, cli_mac, cli_ip, cli_port, sess.seq_base, cli_seq.wrapping_add(1), 0x12, &[]);
+                    } else if payload_end > payload_start {
+                        let plen = (payload_end - payload_start).min(out.len());
+                        out[..plen].copy_from_slice(&rx[payload_start..payload_start + plen]);
+                        sess.cli_mac = cli_mac;
+                        sess.cli_ip = cli_ip;
+                        sess.cli_port = cli_port;
+                        sess.ack_num = cli_seq.wrapping_add((payload_end - payload_start) as u32);
+                        return plen;
+                    } else if (flags & 0x01) != 0 {
+                        send_tcp_segment(our_mac, cli_mac, cli_ip, cli_port, sess.seq_base.wrapping_add(1), cli_seq.wrapping_add(1), 0x10, &[]);
+                    }
+                }
+            }
+        } else {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Envia resposta gerada em Ring 3 pela conexão TCP ativa e fecha com FIN+ACK.
+pub fn tcp_reply_and_close(payload: &[u8]) -> bool {
+    let our_mac = match e1000::mac_address() {
+        Some(m) => m,
+        None => return false,
+    };
+    unsafe {
+        let sess = &*core::ptr::addr_of!(LAST_TCP_SESSION);
+        if sess.cli_port == 0 {
+            return false;
+        }
+        send_tcp_segment(
+            our_mac,
+            sess.cli_mac,
+            sess.cli_ip,
+            sess.cli_port,
+            sess.seq_base.wrapping_add(1),
+            sess.ack_num,
+            0x19, // PSH | ACK | FIN
+            payload,
+        );
+        true
+    }
 }
