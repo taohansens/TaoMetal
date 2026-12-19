@@ -222,6 +222,32 @@ pub fn map_cow_region(phys_pages: &[u64; 16]) -> *mut u64 {
     }
 }
 
+/// Prepara uma janela virtual `0x30_0000_0000` (PDPT[192]) com `pages` entradas inicialmente
+/// não-mapeadas (`0`) para Demand Paging + Persistência via `#PF` e bits `Dirty`.
+pub fn alloc_mmap_pt(pages: usize) -> *mut u64 {
+    unsafe {
+        let pml4_addr = *core::ptr::addr_of!(KERNEL_PML4_PHYS);
+        let pdpt_addr = *core::ptr::addr_of!(KERNEL_PDPT_PHYS);
+        let pdpt = pdpt_addr as *mut u64;
+
+        let pd_addr = mem::alloc_frame().expect("Sem frame para MMAP PD");
+        let pt_addr = mem::alloc_frame().expect("Sem frame para MMAP PT");
+        core::ptr::write_bytes(pd_addr as *mut u8, 0, 4096);
+        core::ptr::write_bytes(pt_addr as *mut u8, 0, 4096);
+
+        *pdpt.add(192) = pd_addr | PAGE_PRESENT | PAGE_WRITABLE;
+        let pd = pd_addr as *mut u64;
+        *pd.add(0) = pt_addr | PAGE_PRESENT | PAGE_WRITABLE;
+
+        let pt = pt_addr as *mut u64;
+        for i in 0..pages.min(512) {
+            *pt.add(i) = 0;
+        }
+        asm!("mov cr3, {}", in(reg) pml4_addr, options(nostack));
+        pt
+    }
+}
+
 /// Garante que qualquer endereço MMIO físico 64-bits (inclusive > 512 GB, ex: `0x3800_0000_0000`)
 /// esteja mapeado como Uncacheable (PWT | PCD | NX) usando Huge Page de 2 MB em `PML4 -> PDPT -> PD`.
 pub fn ensure_mmio_mapped(phys_addr: u64) {

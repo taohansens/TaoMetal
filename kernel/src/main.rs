@@ -17,6 +17,7 @@ mod hotpatch;
 mod idt;
 mod keyboard;
 mod mem;
+mod mmapfs;
 mod nvme;
 mod paging;
 mod pci;
@@ -177,7 +178,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -194,8 +195,31 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, MMAP, CLEAR, REBOOT");
                             });
+                        }
+                        "mmap" => {
+                            match mmapfs::run_mmap_persistence() {
+                                Ok(r) => fb::with_console(|c| {
+                                    c.set_fg(0x0038BDF8);
+                                    let _ = writeln!(
+                                        c,
+                                        "[MMAP PERSIST] DEMAND #PF={} | DIRTY FLUSHED={}/{} PGS",
+                                        r.faults_load, r.dirty_flushed, r.total_pages
+                                    );
+                                    c.set_fg(0x004ADE80);
+                                    let _ = writeln!(
+                                        c,
+                                        "[MMAP PERSIST] SYNC={} US | RELEITURA POS-EVICTION={}",
+                                        r.sync_us,
+                                        if r.verified { "OK (PERSISTIDO!)" } else { "ERR" }
+                                    );
+                                }),
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[MMAP PERSIST] ERRO: {}", e);
+                                }),
+                            }
                         }
                         s if s == "fs" || s.starts_with("fs ") => {
                             let arg = s.strip_prefix("fs").unwrap_or("").trim();

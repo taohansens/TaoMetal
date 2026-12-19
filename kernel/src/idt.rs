@@ -291,7 +291,11 @@ pub extern "C" fn tao_metal_wake_ipi_handler() {
 
 #[no_mangle]
 pub extern "C" fn tao_metal_try_cow_pf(cr2: u64) -> u8 {
-    if crate::cow::try_handle_cow_pf(cr2) { 1 } else { 0 }
+    if crate::cow::try_handle_cow_pf(cr2) || crate::mmapfs::try_handle_pf(cr2) {
+        1
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
