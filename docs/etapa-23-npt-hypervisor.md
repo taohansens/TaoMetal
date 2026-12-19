@@ -17,3 +17,7 @@ Nesta etapa evoluímos o Hypervisor Bare-Metal ([vmx.rs](file:///e:/TEMP/TaoOs/T
 ## Arquivos modificados
 - [kernel/src/vmx.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/vmx.rs)
 - [kernel/src/main.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/main.rs) (comando `vmx`)
+
+## Resultado observado (QEMU + KVM no Ryzen 7 5800X)
+- `[AMD-V SVM+NPT] VMLAUNCH/VMRUN OK! EXIT=0X81 | NPT=OK (2-LEVEL ISOLADO)`
+

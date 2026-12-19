@@ -11,6 +11,7 @@ mod cfd;
 mod cow;
 mod fb;
 mod gdt;
+mod governor;
 mod hotpatch;
 mod idt;
 mod keyboard;
@@ -148,7 +149,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'PATCH', 'CFD', 'COW', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'TIMER', 'RING3', 'PMU', 'SIP', 'VMX', 'NMI', 'PATCH', 'CFD', 'COW', 'GOV', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -165,7 +166,27 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, TIMER, RING3, PMU, SIP, VMX, NMI, PATCH, CFD, COW, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, TIMER, RING3, PMU, SIP, VMX, NMI, PATCH, CFD, COW, GOV, CLEAR, REBOOT");
+                            });
+                        }
+                        "gov" => {
+                            let c1 = governor::run_governed_workload(false);
+                            let c2 = governor::run_governed_workload(true);
+                            fb::with_console(|c| {
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "[GOVERNOR] CARGA A ({}): {} NS/OP -> {}/{} CPUS | {} US (CSUM=0X{:X})",
+                                    if c1.class == governor::WorkloadClass::CpuBound { "CPU-BOUND" } else { "MEM-BOUND" },
+                                    c1.sample_ns_per_op, c1.chosen_cores, c1.total_cores, c1.exec_us, c1.checksum
+                                );
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(
+                                    c,
+                                    "[GOVERNOR] CARGA B ({}): {} NS/OP -> {}/{} CPUS | {} US (CSUM=0X{:X})",
+                                    if c2.class == governor::WorkloadClass::CpuBound { "CPU-BOUND" } else { "MEM-BOUND" },
+                                    c2.sample_ns_per_op, c2.chosen_cores, c2.total_cores, c2.exec_us, c2.checksum
+                                );
                             });
                         }
                         "cow" => {
