@@ -1,10 +1,6 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-const PIC1_CMD: u16 = 0x20;
-const PIC1_DATA: u16 = 0x21;
-const PIC2_CMD: u16 = 0xA0;
-const PIC2_DATA: u16 = 0xA1;
 const KBD_DATA_PORT: u16 = 0x60;
 
 const BUF_CAP: usize = 128;
@@ -25,39 +21,9 @@ unsafe fn inb(port: u16) -> u8 {
     val
 }
 
-#[inline]
-unsafe fn io_wait() {
-    outb(0x80, 0);
-}
-
-/// Remapeia PIC 8259 para vetores 0x20..0x2F e habilita IRQ1 (Teclado PS/2 -> vetor 0x21).
-pub fn init_pic_and_keyboard() {
+/// Limpa o buffer pendente do controlador PS/2 (IRQ1 agora é roteado pelo IOAPIC -> LAPIC).
+pub fn init_ps2() {
     unsafe {
-        outb(PIC1_CMD, 0x11);
-        io_wait();
-        outb(PIC2_CMD, 0x11);
-        io_wait();
-
-        outb(PIC1_DATA, 0x20); // Master -> 0x20..0x27
-        io_wait();
-        outb(PIC2_DATA, 0x28); // Slave  -> 0x28..0x2F
-        io_wait();
-
-        outb(PIC1_DATA, 4);
-        io_wait();
-        outb(PIC2_DATA, 2);
-        io_wait();
-
-        outb(PIC1_DATA, 0x01);
-        io_wait();
-        outb(PIC2_DATA, 0x01);
-        io_wait();
-
-        // Máscara: bit 1 zerado (0xFD = 1111_1101) -> habilita apenas IRQ1 (Teclado)
-        outb(PIC1_DATA, 0xFD);
-        outb(PIC2_DATA, 0xFF);
-
-        // Limpa qualquer byte pendente no buffer do controlador PS/2
         while (inb(0x64) & 1) != 0 {
             let _ = inb(KBD_DATA_PORT);
         }
@@ -67,7 +33,7 @@ pub fn init_pic_and_keyboard() {
 pub fn on_irq1() {
     unsafe {
         let scancode = inb(KBD_DATA_PORT);
-        outb(PIC1_CMD, 0x20); // EOI
+        crate::apic::send_eoi(); // EOI via MMIO no LAPIC (zero outb legado!)
 
         match scancode {
             0x2A | 0x36 => {

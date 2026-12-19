@@ -36,3 +36,6 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 8. **[Etapa 8 — Paginação Própria (Huge Pages 2 MB) e *Write-Combining* (PAT)](etapa-08-paginacao-e-pat-wc.md)**
    - Construção de `PML4`/`PDPT`/`PD` próprias cobrindo >= 4 GB, `CR4.PGE` e troca de `CR3`.
    - `IA32_PAT` (`PAT4 = WC`) no Framebuffer GOP e `Uncacheable` em LAPIC/IOAPIC.
+
+9. **[Etapa 9 — Substituindo o PIC 8259 por LAPIC + IOAPIC (MMIO)](etapa-09-lapic-e-ioapic.md)**
+   - Desativação do PIC legado, habilitação do LAPIC em todos os núcleos e roteamento de `IRQ1` no IOAPIC com EOI via MMIO.

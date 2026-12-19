@@ -97,6 +97,7 @@ pub extern "C" fn ap_main(apic_id: u64) -> ! {
     // Configura PAT Write-Combining e IDT do Kernel neste núcleo também
     unsafe {
         crate::paging::setup_pat_wc();
+        crate::apic::enable_local_apic();
     }
     crate::idt::init();
 

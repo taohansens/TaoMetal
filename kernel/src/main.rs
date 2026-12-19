@@ -6,6 +6,7 @@ extern crate alloc;
 #[macro_use]
 mod serial;
 mod acpi;
+mod apic;
 mod fb;
 mod gdt;
 mod idt;
@@ -72,12 +73,15 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
     let paging_summary = paging::init(info);
     tsc::calibrate();
 
-    // Remapeia PIC e habilita teclado PS/2 (IRQ1)
-    keyboard::init_pic_and_keyboard();
-
     // Faz parsing das tabelas ACPI (RSDP -> XSDT/RSDT -> MADT) para descobrir CPUs e APICs
     let acpi_info = acpi::parse(info.rsdp_addr);
     let cpu_total = acpi_info.as_ref().map(|a| a.cores.len()).unwrap_or(1);
+
+    // Substitui o PIC 8259 legado por LAPIC + IOAPIC (MMIO direto) e prepara teclado PS/2
+    if let Some(ref a) = acpi_info {
+        apic::init(a);
+    }
+    keyboard::init_ps2();
 
     // Acorda todos os núcleos secundários (APs) via LAPIC INIT + SIPI!
     let cpus_online = if let Some(ref a) = acpi_info {
@@ -115,6 +119,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
             paging_summary.mapped_gb,
             if paging_summary.wc_enabled { "ON" } else { "OFF" }
         );
+        let _ = writeln!(console, "[OK] LAPIC + IOAPIC ATIVOS (PIC LEGADO DESATIVADO)");
         console.set_fg(0x00E2E8F0);
         let _ = writeln!(
             console,

@@ -43,8 +43,8 @@ pub struct CpuCoreInfo {
 pub struct AcpiInfo {
     pub revision: u8,
     pub local_apic_addr: u64,
-    #[allow(dead_code)]
     pub ioapic_addr: u64,
+    pub irq1_gsi: u32,
     pub cores: Vec<CpuCoreInfo>,
 }
 
@@ -103,6 +103,7 @@ pub fn parse(rsdp_addr: u64) -> Option<AcpiInfo> {
         let madt = &*(madt_addr as *const MadtHeader);
         let mut local_apic_addr = madt.local_apic_addr as u64;
         let mut ioapic_addr = 0u64;
+        let mut irq1_gsi = 1u32;
         let mut cores = Vec::new();
 
         let mut offset = core::mem::size_of::<MadtHeader>();
@@ -133,6 +134,14 @@ pub fn parse(rsdp_addr: u64) -> Option<AcpiInfo> {
                 1 if rec_len >= 12 => {
                     ioapic_addr = core::ptr::read_unaligned(base.add(offset + 4) as *const u32) as u64;
                 }
+                // Type 2: Interrupt Source Override (ex: IRQ -> GSI)
+                2 if rec_len >= 10 => {
+                    let irq_source = *base.add(offset + 3);
+                    let gsi = core::ptr::read_unaligned(base.add(offset + 4) as *const u32);
+                    if irq_source == 1 {
+                        irq1_gsi = gsi;
+                    }
+                }
                 // Type 5: Local APIC Address Override (64-bit)
                 5 if rec_len >= 12 => {
                     local_apic_addr = core::ptr::read_unaligned(base.add(offset + 4) as *const u64);
@@ -147,6 +156,7 @@ pub fn parse(rsdp_addr: u64) -> Option<AcpiInfo> {
             revision: rsdp.revision,
             local_apic_addr,
             ioapic_addr,
+            irq1_gsi,
             cores,
         })
     }

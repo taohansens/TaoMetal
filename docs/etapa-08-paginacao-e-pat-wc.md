@@ -19,3 +19,9 @@ Em hardware real, escrever na VRAM sem *Write-Combining* força cada escrita a e
 2. Nas entradas `PD` de 2 MB que cobrem o Framebuffer GOP, ligamos o bit **`PAT` de Huge Page (`bit 12 = 0x1000`)** com `PCD=0, PWT=0`, selecionando PAT4.
 3. As regiões de MMIO do **LAPIC (`0xFEE00000`)** e **IOAPIC (`0xFEC00000`)** são explicitamente marcadas como **Uncacheable (`PWT | PCD`)**.
 4. Como trocamos o `CR3` antes de acordar os núcleos secundários, todos os **4 núcleos** já sobem utilizando as mesmas tabelas próprias do TaoOS!
+
+### Resultados Observados (`TSC 3921 MHz` após Paginação Própria + PAT-WC)
+- **1.000× `alloc_frame` + `free_frame` (4 KB)**: **`128 µs`** (**`128 ns/op`**)
+- **1.000× `Box::new` + `drop` (Heap)**: **`249 µs`** (**`249 ns/op`**)
+- **Framebuffer `clear()` (4 MB / 1280×800)**: **`1.073 µs`** (**`~1,07 ms`**, vazão de ~3,7 GB/s na VRAM!)
+

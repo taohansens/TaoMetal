@@ -1,0 +1,98 @@
+use crate::acpi::AcpiInfo;
+use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static LAPIC_BASE: AtomicU64 = AtomicU64::new(0xFEE0_0000);
+
+#[inline]
+unsafe fn outb(port: u16, val: u8) {
+    asm!("out dx, al", in("dx") port, in("al") val, options(nomem, nostack, preserves_flags));
+}
+
+#[inline]
+unsafe fn io_wait() {
+    outb(0x80, 0);
+}
+
+#[inline]
+unsafe fn lapic_write(base: u64, offset: u64, val: u32) {
+    core::ptr::write_volatile((base + offset) as *mut u32, val);
+}
+
+#[inline]
+unsafe fn lapic_read(base: u64, offset: u64) -> u32 {
+    core::ptr::read_volatile((base + offset) as *const u32)
+}
+
+#[inline]
+unsafe fn ioapic_write(ioapic_base: u64, reg: u32, val: u32) {
+    core::ptr::write_volatile(ioapic_base as *mut u32, reg);
+    core::ptr::write_volatile((ioapic_base + 0x10) as *mut u32, val);
+}
+
+/// Mascara completamente o PIC 8259 legado para que apenas LAPIC + IOAPIC entreguem IRQs.
+unsafe fn disable_legacy_pic() {
+    outb(0x20, 0x11);
+    io_wait();
+    outb(0xA0, 0x11);
+    io_wait();
+    outb(0x21, 0x20);
+    io_wait();
+    outb(0xA1, 0x28);
+    io_wait();
+    outb(0x21, 4);
+    io_wait();
+    outb(0xA1, 2);
+    io_wait();
+    outb(0x21, 0x01);
+    io_wait();
+    outb(0xA1, 0x01);
+    io_wait();
+    // Mascara todas as 16 linhas do PIC legado (0xFF)
+    outb(0x21, 0xFF);
+    outb(0xA1, 0xFF);
+}
+
+/// Habilita o Local APIC do núcleo atual (SVR = 0x1FF, TPR = 0).
+pub unsafe fn enable_local_apic() {
+    let base = LAPIC_BASE.load(Ordering::Relaxed);
+    lapic_write(base, 0x80, 0);     // Task Priority = 0 (aceita todas as IRQs)
+    lapic_write(base, 0xF0, 0x1FF); // Spurious Vector 0xFF + Bit 8 (Software Enable)
+}
+
+/// Inicializa LAPIC + IOAPIC, desativa o PIC legado e roteia IRQ1 (Teclado) para o vetor 0x21.
+pub fn init(acpi: &AcpiInfo) {
+    let lapic = if acpi.local_apic_addr != 0 {
+        acpi.local_apic_addr
+    } else {
+        0xFEE0_0000
+    };
+    let ioapic = if acpi.ioapic_addr != 0 {
+        acpi.ioapic_addr
+    } else {
+        0xFEC0_0000
+    };
+
+    LAPIC_BASE.store(lapic, Ordering::Relaxed);
+
+    unsafe {
+        disable_legacy_pic();
+        enable_local_apic();
+
+        let bsp_apic_id = (lapic_read(lapic, 0x20) >> 24) as u32;
+        let gsi = acpi.irq1_gsi;
+        let redtbl_low = 0x10 + gsi * 2;
+        let redtbl_high = 0x10 + gsi * 2 + 1;
+
+        // Roteia GSI do Teclado (IRQ1) para o vetor 0x21 da IDT no núcleo BSP
+        ioapic_write(ioapic, redtbl_high, bsp_apic_id << 24);
+        ioapic_write(ioapic, redtbl_low, 0x0000_0021);
+    }
+}
+
+/// Envia End-Of-Interrupt (EOI) direto via MMIO no LAPIC (nanossegundos, sem `outb` legado!).
+#[inline]
+pub unsafe fn send_eoi() {
+    let base = LAPIC_BASE.load(Ordering::Relaxed);
+    lapic_write(base, 0xB0, 0);
+}
