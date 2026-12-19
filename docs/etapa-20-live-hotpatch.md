@@ -18,3 +18,8 @@ Nesta etapa implementamos atualização de código do próprio kernel em execuç
 - [kernel/src/hotpatch.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/hotpatch.rs)
 - [kernel/src/smp.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/smp.rs)
 - [kernel/src/main.rs](file:///e:/TEMP/TaoOs/TaoMetal/kernel/src/main.rs) (comando `patch`)
+
+## Resultado observado (QEMU + KVM no Ryzen 7 5800X)
+- `STUB=0X202E00 -> V2=0X203E50 (3 APS PAUSADOS)`
+- `ANTES F(42)=52 -> DEPOIS F(42)=1126 | DOWNTIME: 120000 NS (120 US)`
+
