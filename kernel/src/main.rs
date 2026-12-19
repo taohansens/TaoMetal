@@ -29,6 +29,7 @@ mod sched;
 mod smp;
 mod storage;
 mod taofs;
+mod tls;
 mod tsc;
 mod typedfs;
 mod uring;
@@ -191,7 +192,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'DNS', 'CURL', 'RTC', 'RING3', 'INSTALL', 'RUN', 'MT', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'DNS', 'CURL', 'HTTPS', 'RTC', 'RING3', 'INSTALL', 'RUN', 'MT', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -208,8 +209,35 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS, MMAP, TYPED, PING, DNS, CURL <HOST>, RTC, RING3, INSTALL, RUN, MT, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS, MMAP, TYPED, PING, DNS, CURL, HTTPS <HOST>, RTC, RING3, INSTALL, RUN, MT, CLEAR, REBOOT");
                             });
+                        }
+                        s if s == "https" || s.starts_with("https ") => {
+                            let host = s.strip_prefix("https").unwrap_or("").trim();
+                            let host = if host.is_empty() { "google.com" } else { host };
+                            fb::with_console(|c| {
+                                c.set_fg(0x00FACC15);
+                                let _ = writeln!(c, "[TLS 1.3] CONECTANDO A HTTPS://{}:443...", host);
+                            });
+                            match tls::https_get(host) {
+                                Ok((ip, body, us)) => fb::with_console(|c| {
+                                    c.set_fg(0x004ADE80);
+                                    let _ = writeln!(
+                                        c,
+                                        "[HTTPS TLS 1.3] {} ({}.{}.{}.{}) -> {}B DESCRIPTOGRAFADOS EM {} US:",
+                                        host, ip[0], ip[1], ip[2], ip[3], body.len(), us
+                                    );
+                                    c.set_fg(0x00E2E8F0);
+                                    let text = core::str::from_utf8(&body).unwrap_or("<BINARIO>");
+                                    for line in text.lines().take(6) {
+                                        let _ = writeln!(c, "  {}", line);
+                                    }
+                                }),
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[TLS 1.3] ERRO: {}", e);
+                                }),
+                            }
                         }
                         "rtc" => {
                             let t = entropy::read_rtc();

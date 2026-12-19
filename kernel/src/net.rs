@@ -435,6 +435,8 @@ pub struct TcpClient {
     dst_port: u16,
     seq: u32,
     ack: u32,
+    rx_pending: Vec<u8>,
+    eof: bool,
 }
 
 impl TcpClient {
@@ -486,6 +488,8 @@ impl TcpClient {
             dst_port,
             seq,
             ack,
+            rx_pending: Vec::new(),
+            eof: false,
         })
     }
 
@@ -545,6 +549,99 @@ impl TcpClient {
             }
         }
         out
+    }
+
+    fn pump_rx_once(&mut self) -> bool {
+        let mut rx = [0u8; 1600];
+        if let Some(len) = e1000::recv_packet(&mut rx) {
+            if len >= 54
+                && rx[12] == 0x08
+                && rx[13] == 0x00
+                && rx[23] == 6
+                && rx[26..30] == self.dst_ip
+                && u16::from_be_bytes([rx[34], rx[35]]) == self.dst_port
+                && u16::from_be_bytes([rx[36], rx[37]]) == self.src_port
+            {
+                let tcp_hdr_len = ((rx[46] >> 4) as usize) * 4;
+                let flags = rx[47];
+                let ip_total = u16::from_be_bytes([rx[16], rx[17]]) as usize;
+                let payload_start = 34 + tcp_hdr_len;
+                let payload_end = (14 + ip_total).min(len);
+                let pkt_seq = u32::from_be_bytes([rx[38], rx[39], rx[40], rx[41]]);
+
+                if payload_end > payload_start && pkt_seq == self.ack {
+                    let chunk = &rx[payload_start..payload_end];
+                    self.rx_pending.extend_from_slice(chunk);
+                    self.ack = self.ack.wrapping_add(chunk.len() as u32);
+                    send_tcp_segment(self.our_mac, self.gw_mac, self.dst_ip, self.src_port, self.dst_port, self.seq, self.ack, 0x10, &[]);
+                }
+                if (flags & 0x01) != 0 {
+                    self.ack = self.ack.wrapping_add(1);
+                    send_tcp_segment(self.our_mac, self.gw_mac, self.dst_ip, self.src_port, self.dst_port, self.seq, self.ack, 0x11, &[]);
+                    self.eof = true;
+                }
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Debug)]
+pub struct TcpIoError;
+
+impl core::fmt::Display for TcpIoError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("TcpIoError")
+    }
+}
+
+impl core::error::Error for TcpIoError {}
+
+impl embedded_io::Error for TcpIoError {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
+
+impl embedded_io::ErrorType for TcpClient {
+    type Error = TcpIoError;
+}
+
+impl embedded_io::Read for TcpClient {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut idle = 0usize;
+        while self.rx_pending.is_empty() && !self.eof && idle < 25_000_000 {
+            if self.pump_rx_once() {
+                idle = 0;
+            } else {
+                idle += 1;
+                core::hint::spin_loop();
+            }
+        }
+        if self.rx_pending.is_empty() {
+            return Ok(0);
+        }
+        let take = buf.len().min(self.rx_pending.len());
+        buf[..take].copy_from_slice(&self.rx_pending[..take]);
+        self.rx_pending.drain(..take);
+        Ok(take)
+    }
+}
+
+impl embedded_io::Write for TcpClient {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        for chunk in buf.chunks(1400) {
+            self.send(chunk);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
     }
 }
 

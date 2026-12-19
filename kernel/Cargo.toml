@@ -6,3 +6,6 @@ edition = "2021"
 [dependencies]
 tao_common = { path = "../common" }
 linked_list_allocator = "0.10.5"
+embedded-tls = { version = "0.19.0", default-features = false, features = ["alloc"] }
+embedded-io = { version = "0.7", default-features = false }
+rand_core = { version = "0.6.3", default-features = false }

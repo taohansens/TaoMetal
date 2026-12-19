@@ -118,3 +118,26 @@ pub fn read_rtc() -> RtcTime {
         }
     }
 }
+
+pub struct HwRng;
+
+impl rand_core::RngCore for HwRng {
+    fn next_u32(&mut self) -> u32 {
+        random_u64() as u32
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        random_u64()
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        random_bytes(dest);
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        random_bytes(dest);
+        Ok(())
+    }
+}
+
+impl rand_core::CryptoRng for HwRng {}
