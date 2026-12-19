@@ -3,6 +3,7 @@ use core::arch::asm;
 use tao_common::BootInfo;
 
 const IA32_PAT: u32 = 0x0000_0277;
+const IA32_EFER: u32 = 0xC000_0080;
 
 const PAGE_PRESENT: u64 = 1 << 0;
 const PAGE_WRITABLE: u64 = 1 << 1;
@@ -11,11 +12,14 @@ const PAGE_PCD: u64 = 1 << 4;
 const PAGE_HUGE_2M: u64 = 1 << 7;
 const PAGE_GLOBAL: u64 = 1 << 8;
 const PAGE_PAT_HUGE: u64 = 1 << 12; // Bit PAT em Huge Pages de 2 MB
+const PAGE_NX: u64 = 1 << 63;       // No-Execute (requer IA32_EFER.NXE = 1)
 
 pub struct PagingSummary {
     pub pml4_phys: u64,
     pub mapped_gb: u64,
     pub wc_enabled: bool,
+    pub nxe_enabled: bool,
+    pub guard_page_addr: u64,
 }
 
 #[inline]
@@ -46,10 +50,19 @@ pub unsafe fn setup_pat_wc() {
     wrmsr(IA32_PAT, pat);
 }
 
+/// Habilita IA32_EFER.NXE (bit 11 = No-Execute) no núcleo atual.
+pub unsafe fn enable_nxe() {
+    let mut efer = rdmsr(IA32_EFER);
+    efer |= 1 << 11;
+    wrmsr(IA32_EFER, efer);
+}
+
 /// Constrói tabelas de paginação próprias (PML4 -> PDPT -> PD com Huge Pages de 2 MB),
-/// ativa Write-Combining no Framebuffer GOP e Uncacheable em LAPIC/IOAPIC, e troca CR3.
-pub fn init(info: &BootInfo) -> PagingSummary {
+/// ativa NXE (No-Execute) no Heap/Stack, cria uma Guard Page de 4 KB abaixo da Kernel Stack,
+/// ativa Write-Combining no Framebuffer GOP e troca CR3.
+pub fn init(info: &BootInfo, heap_start: u64, heap_size: u64) -> PagingSummary {
     unsafe {
+        enable_nxe();
         setup_pat_wc();
 
         // Habilita CR4.PGE (bit 7 = Global Pages) para reduzir TLB flushes
@@ -82,6 +95,13 @@ pub fn init(info: &BootInfo) -> PagingSummary {
         let fb_start = info.framebuffer.addr & !0x1F_FFFF;
         let fb_limit = (fb_end + 0x1F_FFFF) & !0x1F_FFFF;
 
+        // Guard Page de 4 KB logo abaixo dos 64 KB da Kernel Stack
+        let stack_bottom = info.kernel_stack_top.saturating_sub(64 * 1024);
+        let guard_page_addr = stack_bottom.saturating_sub(4096) & !0xFFF;
+        let guard_2m_base = guard_page_addr & !0x1F_FFFF;
+
+        let heap_end = heap_start + heap_size;
+
         for gb in 0..num_gbs {
             let pd_addr = mem::alloc_frame().expect("Sem frame para PD");
             let pd = pd_addr as *mut u64;
@@ -89,14 +109,37 @@ pub fn init(info: &BootInfo) -> PagingSummary {
 
             for i in 0..512u64 {
                 let phys = (gb * 512 + i) * 0x20_0000;
+                if phys == guard_2m_base && guard_page_addr != 0 {
+                    // Divide este bloco de 2 MB em 512 páginas de 4 KB para inserir a Guard Page!
+                    let pt_addr = mem::alloc_frame().expect("Sem frame para PT Guard");
+                    let pt = pt_addr as *mut u64;
+                    for p in 0..512u64 {
+                        let p_addr = phys + p * 4096;
+                        if p_addr == guard_page_addr {
+                            // Guard Page: não-mapeada (0) -> qualquer stack overflow dispara #PF!
+                            *pt.add(p as usize) = 0;
+                        } else if p_addr >= stack_bottom && p_addr < info.kernel_stack_top {
+                            // Páginas da Stack: NX (No-Execute)
+                            *pt.add(p as usize) = p_addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_GLOBAL | PAGE_NX;
+                        } else {
+                            *pt.add(p as usize) = p_addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_GLOBAL;
+                        }
+                    }
+                    *pd.add(i as usize) = pt_addr | PAGE_PRESENT | PAGE_WRITABLE;
+                    continue;
+                }
+
                 let flags = if phys >= fb_start && phys < fb_limit && info.framebuffer.addr != 0 {
-                    // Framebuffer GOP: Write-Combining (PAT4) + Huge Page 2MB
-                    PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE_2M | PAGE_PAT_HUGE | PAGE_GLOBAL
+                    // Framebuffer GOP: Write-Combining (PAT4) + NX
+                    PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE_2M | PAGE_PAT_HUGE | PAGE_GLOBAL | PAGE_NX
                 } else if phys == 0xFEC0_0000 || phys == 0xFEE0_0000 {
-                    // IOAPIC / LAPIC MMIO: Uncacheable (PWT | PCD)
-                    PAGE_PRESENT | PAGE_WRITABLE | PAGE_PWT | PAGE_PCD | PAGE_HUGE_2M | PAGE_GLOBAL
+                    // IOAPIC / LAPIC MMIO: Uncacheable (PWT | PCD) + NX
+                    PAGE_PRESENT | PAGE_WRITABLE | PAGE_PWT | PAGE_PCD | PAGE_HUGE_2M | PAGE_GLOBAL | PAGE_NX
+                } else if phys >= heap_start && phys + 0x20_0000 <= heap_end {
+                    // Kernel Heap: Write-Back + No-Execute (NX)
+                    PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE_2M | PAGE_GLOBAL | PAGE_NX
                 } else {
-                    // RAM Normal: Write-Back + Huge Page 2MB + Global
+                    // RAM Normal / Código do Kernel: Write-Back + Executável
                     PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE_2M | PAGE_GLOBAL
                 };
                 *pd.add(i as usize) = phys | flags;
@@ -110,6 +153,8 @@ pub fn init(info: &BootInfo) -> PagingSummary {
             pml4_phys: pml4_addr,
             mapped_gb: num_gbs,
             wc_enabled: info.framebuffer.addr != 0,
+            nxe_enabled: true,
+            guard_page_addr,
         }
     }
 }

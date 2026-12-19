@@ -71,7 +71,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
     gdt::init(info.kernel_stack_top);
     idt::init();
     let mem_summary = mem::init(info);
-    let paging_summary = paging::init(info);
+    let paging_summary = paging::init(info, mem_summary.heap_start, mem_summary.heap_size);
     tsc::calibrate();
 
     // Faz parsing das tabelas ACPI (RSDP -> XSDT/RSDT -> MADT) para descobrir CPUs e APICs
@@ -117,12 +117,17 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
         );
         let _ = writeln!(
             console,
-            "[OK] PAGINACAO PROPRIA (CR3=0X{:X}, {}GB 2MB-HUGE, PAT-WC={})",
+            "[OK] PAGINACAO PROPRIA (CR3=0X{:X}, {}GB, PAT-WC={}, NXE={})",
             paging_summary.pml4_phys,
             paging_summary.mapped_gb,
-            if paging_summary.wc_enabled { "ON" } else { "OFF" }
+            if paging_summary.wc_enabled { "ON" } else { "OFF" },
+            if paging_summary.nxe_enabled { "ON" } else { "OFF" }
         );
-        let _ = writeln!(console, "[OK] LAPIC + IOAPIC ATIVOS (PIC LEGADO DESATIVADO)");
+        let _ = writeln!(
+            console,
+            "[OK] LAPIC+IOAPIC ATIVOS | GUARD PAGE: 0X{:X}",
+            paging_summary.guard_page_addr
+        );
         console.set_fg(0x00E2E8F0);
         let _ = writeln!(
             console,

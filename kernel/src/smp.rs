@@ -62,10 +62,10 @@ global_asm!(
         mov eax, [0x8200]
         mov cr3, eax
 
-        // Habilita Long Mode (IA32_EFER.LME = 1)
+        // Habilita Long Mode (IA32_EFER.LME = bit 8) + No-Execute (IA32_EFER.NXE = bit 11)
         mov ecx, 0xC0000080
         rdmsr
-        or eax, 0x100
+        or eax, 0x900
         wrmsr
 
         // Ativa Paging (CR0.PG = 1) -> Long Mode Ativo!

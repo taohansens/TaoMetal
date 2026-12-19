@@ -47,3 +47,7 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 11. **[Etapa 11 — Alocador Per-CPU Lock-Free (64B Cache-Line Aligned)](etapa-11-alocador-per-cpu.md)**
    - Cache local de blocos (64B/256B/1024B) por núcleo sem contenção de lock global.
    - Comando `alloc` comparando Lock Global vs Cache Per-CPU em paralelo.
+
+12. **[Etapa 12 — Proteção Real de Memória (`NXE` + Guard Page 4 KB)](etapa-12-nxe-e-guard-pages.md)**
+   - Ativação de `IA32_EFER.NXE` no BSP e APs marcando Heap, Stack e MMIO como *No-Execute*.
+   - Quebra de Huge Page de 2 MB em 512 páginas de 4 KB para inserir *Guard Page* não-mapeada abaixo da Kernel Stack.
