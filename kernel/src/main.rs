@@ -10,6 +10,7 @@ mod ahci;
 mod apic;
 mod cfd;
 mod cow;
+mod e1000;
 mod fb;
 mod gdt;
 mod governor;
@@ -18,6 +19,7 @@ mod idt;
 mod keyboard;
 mod mem;
 mod mmapfs;
+mod net;
 mod nvme;
 mod paging;
 mod pci;
@@ -109,6 +111,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     let nvme_info = nvme::init();
     let ahci_info = ahci::init();
+    let nic_mac = e1000::init();
 
     let ram_mb = info.usable_ram_bytes / (1024 * 1024);
     fb::with_console(|console| {
@@ -167,6 +170,13 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                 cap_mb
             );
         }
+        if let Some(mac) = nic_mac {
+            let _ = writeln!(
+                console,
+                "[OK] INTEL E1000 NIC: MAC {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+            );
+        }
         console.set_fg(0x00E2E8F0);
         let _ = writeln!(
             console,
@@ -179,7 +189,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -196,8 +206,27 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, MMAP, TYPED, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, MMAP, TYPED, PING, CLEAR, REBOOT");
                             });
+                        }
+                        "ping" => {
+                            match net::ping_gateway() {
+                                Ok(r) => fb::with_console(|c| {
+                                    c.set_fg(0x004ADE80);
+                                    let _ = writeln!(
+                                        c,
+                                        "[E1000 NET] PING 10.0.2.2 OK! GW_MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} | RTT={} US | PAYLOAD={}",
+                                        r.gateway_mac[0], r.gateway_mac[1], r.gateway_mac[2],
+                                        r.gateway_mac[3], r.gateway_mac[4], r.gateway_mac[5],
+                                        r.rtt_us,
+                                        if r.payload_ok { "OK" } else { "ERR" }
+                                    );
+                                }),
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[E1000 NET] ERRO: {}", e);
+                                }),
+                            }
                         }
                         "typed" => {
                             let mut prof = match typedfs::load_typed::<typedfs::KernelProfile>("boot_profile.bin") {

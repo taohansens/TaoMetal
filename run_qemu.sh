@@ -81,6 +81,8 @@ qemu-system-x86_64 \
     -device ahci,id=ahci \
     -drive id=sata0,file=tao_sata.img,if=none,format=raw \
     -device ide-hd,drive=sata0,bus=ahci.0 \
+    -netdev user,id=net0 \
+    -device e1000,netdev=net0 \
     -smp 4 \
     -m 256M \
     -serial stdio
