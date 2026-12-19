@@ -64,3 +64,6 @@ Documentação passo a passo da construção do **Bootloader UEFI próprio** e d
 
 15. **[Etapa 15 — Núcleo Assimétrico Dedicado (`SQPOLL` Zero-Syscall)](etapa-15-nucleo-dedicado-sqpoll.md)**
    - Core 1 dedicado em Ring 0 servindo o `TaoRing` em tempo real enquanto Core 0 roda em Ring 3 com **0 syscalls**.
+
+16. **[Etapa 16 — Telemetria de Silício (`CPUID`, PMU e L1 vs RAM)](etapa-16-telemetria-silicio-pmu.md)**
+   - Identificação real da CPU, detecção de `VMX`/`AVX`/PMU, latência de L1 vs RAM e contadores de hardware (IPC, LLC Misses, Branch Misses).

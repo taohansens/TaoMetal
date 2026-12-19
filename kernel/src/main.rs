@@ -14,6 +14,7 @@ mod keyboard;
 mod mem;
 mod paging;
 mod pci;
+mod pmu;
 mod smp;
 mod tsc;
 mod uring;
@@ -141,7 +142,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'BENCH', 'SMP', 'ALLOC', 'TIMER', 'RING3', 'PMU', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -158,7 +159,46 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, BENCH, SMP, ALLOC, TIMER, RING3, PMU, CLEAR, REBOOT");
+                            });
+                        }
+                        "pmu" => {
+                            let r = pmu::run_telemetry_probe();
+                            fb::with_console(|c| {
+                                c.set_fg(0x0038BDF8);
+                                let _ = writeln!(c, "TELEMETRIA DE SILICIO (PMU + CPUID):");
+                                c.set_fg(0x00E2E8F0);
+                                let _ = writeln!(c, "  CPU    : {}", r.brand);
+                                let _ = writeln!(
+                                    c,
+                                    "  EXTS   : PMU_V={} ({} CTRS) | VMX={} | AVX={}",
+                                    r.pmu_version,
+                                    r.gp_counters,
+                                    if r.vmx_supported { "YES" } else { "NO" },
+                                    if r.avx_supported { "YES" } else { "NO" }
+                                );
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "  L1 HIT : {}.{} NS | RAM/LLC STRIDE: {}.{} NS",
+                                    r.l1_hit_ns_x10 / 10,
+                                    r.l1_hit_ns_x10 % 10,
+                                    r.ram_miss_ns_x10 / 10,
+                                    r.ram_miss_ns_x10 % 10
+                                );
+                                if r.pmu_version >= 2 && r.hw_cycles > 0 {
+                                    let ipc_x100 = (r.hw_instructions * 100) / r.hw_cycles;
+                                    let _ = writeln!(
+                                        c,
+                                        "  HW PMU : INST={} CYC={} IPC={}.{:02} LLC_MISS={} BR_MISS={}",
+                                        r.hw_instructions,
+                                        r.hw_cycles,
+                                        ipc_x100 / 100,
+                                        ipc_x100 % 100,
+                                        r.hw_llc_misses,
+                                        r.hw_branch_misses
+                                    );
+                                }
                             });
                         }
                         "ring3" => {

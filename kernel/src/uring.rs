@@ -8,6 +8,7 @@ const IA32_LSTAR: u32 = 0xC000_0082;
 const IA32_FMASK: u32 = 0xC000_0084;
 
 pub const USER_CODE_VADDR: u64 = 0x10_0000_0000;
+#[allow(dead_code)]
 pub const USER_RING_VADDR: u64 = 0x10_0000_1000;
 pub const USER_STACK_TOP: u64 = 0x10_0000_4000;
 
