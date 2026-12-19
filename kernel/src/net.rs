@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-use crate::{e1000, keyboard, tsc};
+use crate::{e1000, entropy, keyboard, tsc};
+use alloc::format;
 use alloc::vec::Vec;
 
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];
@@ -314,6 +315,7 @@ fn send_tcp_segment(
     our_mac: [u8; 6],
     dst_mac: [u8; 6],
     dst_ip: [u8; 4],
+    src_port: u16,
     dst_port: u16,
     seq: u32,
     ack: u32,
@@ -330,7 +332,7 @@ fn send_tcp_segment(
     build_ipv4_header(&mut pkt[14..34], 6, dst_ip, tcp_len);
 
     let tcp = &mut pkt[34..34 + tcp_len];
-    tcp[0..2].copy_from_slice(&80u16.to_be_bytes());
+    tcp[0..2].copy_from_slice(&src_port.to_be_bytes());
     tcp[2..4].copy_from_slice(&dst_port.to_be_bytes());
     tcp[4..8].copy_from_slice(&seq.to_be_bytes());
     tcp[8..12].copy_from_slice(&ack.to_be_bytes());
@@ -379,7 +381,7 @@ pub fn tcp_accept_payload(out: &mut [u8]) -> usize {
                     let sess = &mut *core::ptr::addr_of_mut!(LAST_TCP_SESSION);
                     if (flags & 0x02) != 0 {
                         sess.seq_base = sess.seq_base.wrapping_add(0x10000);
-                        send_tcp_segment(our_mac, cli_mac, cli_ip, cli_port, sess.seq_base, cli_seq.wrapping_add(1), 0x12, &[]);
+                        send_tcp_segment(our_mac, cli_mac, cli_ip, 80, cli_port, sess.seq_base, cli_seq.wrapping_add(1), 0x12, &[]);
                     } else if payload_end > payload_start {
                         let plen = (payload_end - payload_start).min(out.len());
                         out[..plen].copy_from_slice(&rx[payload_start..payload_start + plen]);
@@ -389,7 +391,7 @@ pub fn tcp_accept_payload(out: &mut [u8]) -> usize {
                         sess.ack_num = cli_seq.wrapping_add((payload_end - payload_start) as u32);
                         return plen;
                     } else if (flags & 0x01) != 0 {
-                        send_tcp_segment(our_mac, cli_mac, cli_ip, cli_port, sess.seq_base.wrapping_add(1), cli_seq.wrapping_add(1), 0x10, &[]);
+                        send_tcp_segment(our_mac, cli_mac, cli_ip, 80, cli_port, sess.seq_base.wrapping_add(1), cli_seq.wrapping_add(1), 0x10, &[]);
                     }
                 }
             }
@@ -414,6 +416,7 @@ pub fn tcp_reply_and_close(payload: &[u8]) -> bool {
             our_mac,
             sess.cli_mac,
             sess.cli_ip,
+            80,
             sess.cli_port,
             sess.seq_base.wrapping_add(1),
             sess.ack_num,
@@ -422,4 +425,140 @@ pub fn tcp_reply_and_close(payload: &[u8]) -> bool {
         );
         true
     }
+}
+
+pub struct TcpClient {
+    our_mac: [u8; 6],
+    gw_mac: [u8; 6],
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+}
+
+impl TcpClient {
+    pub fn connect(dst_ip: [u8; 4], dst_port: u16) -> Result<Self, &'static str> {
+        let our_mac = e1000::mac_address().ok_or("Placa e1000 nao encontrada")?;
+        let gw_mac = arp_resolve(our_mac, GATEWAY_IP).ok_or("Timeout no ARP")?;
+        let rand = entropy::random_u64();
+        let src_port = 49152 + ((rand & 0x3FFF) as u16);
+        let mut seq = (rand >> 16) as u32;
+
+        // 1. Envia SYN
+        send_tcp_segment(our_mac, gw_mac, dst_ip, src_port, dst_port, seq, 0, 0x02, &[]);
+        seq = seq.wrapping_add(1);
+
+        // 2. Aguarda SYN+ACK
+        let mut rx = [0u8; 1600];
+        let mut ack = 0u32;
+        let mut connected = false;
+        for _ in 0..25_000_000 {
+            if let Some(len) = e1000::recv_packet(&mut rx) {
+                if len >= 54
+                    && rx[12] == 0x08
+                    && rx[13] == 0x00
+                    && rx[23] == 6
+                    && rx[26..30] == dst_ip
+                    && u16::from_be_bytes([rx[34], rx[35]]) == dst_port
+                    && u16::from_be_bytes([rx[36], rx[37]]) == src_port
+                    && (rx[47] & 0x12) == 0x12
+                {
+                    let srv_seq = u32::from_be_bytes([rx[38], rx[39], rx[40], rx[41]]);
+                    ack = srv_seq.wrapping_add(1);
+                    connected = true;
+                    break;
+                }
+            }
+            core::hint::spin_loop();
+        }
+        if !connected {
+            return Err("Timeout no handshake TCP SYN-ACK");
+        }
+
+        // 3. Envia ACK final do handshake
+        send_tcp_segment(our_mac, gw_mac, dst_ip, src_port, dst_port, seq, ack, 0x10, &[]);
+        Ok(Self {
+            our_mac,
+            gw_mac,
+            dst_ip,
+            src_port,
+            dst_port,
+            seq,
+            ack,
+        })
+    }
+
+    pub fn send(&mut self, data: &[u8]) {
+        send_tcp_segment(
+            self.our_mac,
+            self.gw_mac,
+            self.dst_ip,
+            self.src_port,
+            self.dst_port,
+            self.seq,
+            self.ack,
+            0x18, // PSH | ACK
+            data,
+        );
+        self.seq = self.seq.wrapping_add(data.len() as u32);
+    }
+
+    pub fn recv_all(&mut self, max_bytes: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut rx = [0u8; 1600];
+        let mut idle = 0usize;
+        while idle < 15_000_000 && out.len() < max_bytes {
+            if let Some(len) = e1000::recv_packet(&mut rx) {
+                if len >= 54
+                    && rx[12] == 0x08
+                    && rx[13] == 0x00
+                    && rx[23] == 6
+                    && rx[26..30] == self.dst_ip
+                    && u16::from_be_bytes([rx[34], rx[35]]) == self.dst_port
+                    && u16::from_be_bytes([rx[36], rx[37]]) == self.src_port
+                {
+                    let tcp_hdr_len = ((rx[46] >> 4) as usize) * 4;
+                    let flags = rx[47];
+                    let ip_total = u16::from_be_bytes([rx[16], rx[17]]) as usize;
+                    let payload_start = 34 + tcp_hdr_len;
+                    let payload_end = (14 + ip_total).min(len);
+                    let pkt_seq = u32::from_be_bytes([rx[38], rx[39], rx[40], rx[41]]);
+
+                    if payload_end > payload_start && pkt_seq == self.ack {
+                        let chunk = &rx[payload_start..payload_end];
+                        let take = chunk.len().min(max_bytes - out.len());
+                        out.extend_from_slice(&chunk[..take]);
+                        self.ack = self.ack.wrapping_add(chunk.len() as u32);
+                        send_tcp_segment(self.our_mac, self.gw_mac, self.dst_ip, self.src_port, self.dst_port, self.seq, self.ack, 0x10, &[]);
+                        idle = 0;
+                    }
+                    if (flags & 0x01) != 0 {
+                        self.ack = self.ack.wrapping_add(1);
+                        send_tcp_segment(self.our_mac, self.gw_mac, self.dst_ip, self.dst_port, self.src_port, self.seq, self.ack, 0x11, &[]);
+                        break;
+                    }
+                }
+            } else {
+                idle += 1;
+                core::hint::spin_loop();
+            }
+        }
+        out
+    }
+}
+
+/// Faz uma requisição HTTP GET real na internet via DNS + TCP Client.
+pub fn http_get(host: &str) -> Result<([u8; 4], Vec<u8>, u64), &'static str> {
+    let (ip, _) = resolve_dns(host)?;
+    let t0 = tsc::read_tsc();
+    let mut client = TcpClient::connect(ip, 80)?;
+    let req = format!(
+        "GET / HTTP/1.1\r\nHost: {}\r\nUser-Agent: TaoOS/1.0\r\nConnection: close\r\n\r\n",
+        host
+    );
+    client.send(req.as_bytes());
+    let body = client.recv_all(2048);
+    let us = tsc::cycles_to_us(tsc::read_tsc().saturating_sub(t0));
+    Ok((ip, body, us))
 }

@@ -176,28 +176,37 @@ global_asm!(
     .global irq_stub_0
     irq_stub_0:
         push rax
+        push rbx
         push rcx
         push rdx
         push rsi
         push rdi
+        push rbp
         push r8
         push r9
         push r10
         push r11
-        push rbx
-        mov rbx, rsp
-        and rsp, -16
-        call tao_metal_lapic_timer_handler
-        mov rsp, rbx
-        pop rbx
+        push r12
+        push r13
+        push r14
+        push r15
+        mov rdi, rsp
+        call tao_metal_lapic_timer_schedule
+        mov rsp, rax
+        pop r15
+        pop r14
+        pop r13
+        pop r12
         pop r11
         pop r10
         pop r9
         pop r8
+        pop rbp
         pop rdi
         pop rsi
         pop rdx
         pop rcx
+        pop rbx
         pop rax
         iretq
 
@@ -274,9 +283,11 @@ pub extern "C" fn tao_metal_nmi_handler(frame: &mut NmiHardwareFrame) {
 }
 
 #[no_mangle]
-pub extern "C" fn tao_metal_lapic_timer_handler() {
+pub extern "C" fn tao_metal_lapic_timer_schedule(current_rsp: u64) -> u64 {
     crate::workqueue::on_lapic_tick();
+    let next_rsp = crate::sched::on_timer_tick(current_rsp);
     unsafe { crate::apic::send_eoi(); }
+    next_rsp
 }
 
 #[no_mangle]

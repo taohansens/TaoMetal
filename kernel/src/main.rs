@@ -11,6 +11,7 @@ mod apic;
 mod cfd;
 mod cow;
 mod e1000;
+mod entropy;
 mod fb;
 mod gdt;
 mod governor;
@@ -24,6 +25,7 @@ mod nvme;
 mod paging;
 mod pci;
 mod pmu;
+mod sched;
 mod smp;
 mod storage;
 mod taofs;
@@ -189,7 +191,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'DNS', 'RING3', 'INSTALL', 'RUN', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'PING', 'DNS', 'CURL', 'RTC', 'RING3', 'INSTALL', 'RUN', 'MT', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -206,7 +208,55 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS, MMAP, TYPED, PING, DNS <HOST>, RING3 [FAULT], INSTALL, RUN <APP>, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS, MMAP, TYPED, PING, DNS, CURL <HOST>, RTC, RING3, INSTALL, RUN, MT, CLEAR, REBOOT");
+                            });
+                        }
+                        "rtc" => {
+                            let t = entropy::read_rtc();
+                            let r = entropy::random_u64();
+                            fb::with_console(|c| {
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "[RTC+RDRAND] DATA={:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC | RDRAND={} (0X{:016X})",
+                                    t.year, t.month, t.day, t.hour, t.minute, t.second,
+                                    if entropy::has_rdrand() { "HW" } else { "TSC" },
+                                    r
+                                );
+                            });
+                        }
+                        s if s == "curl" || s.starts_with("curl ") => {
+                            let host = s.strip_prefix("curl").unwrap_or("").trim();
+                            let host = if host.is_empty() { "example.com" } else { host };
+                            match net::http_get(host) {
+                                Ok((ip, body, us)) => fb::with_console(|c| {
+                                    c.set_fg(0x0038BDF8);
+                                    let _ = writeln!(
+                                        c,
+                                        "[CURL TCP:80] {} ({}.{}.{}.{}) -> {}B EM {} US:",
+                                        host, ip[0], ip[1], ip[2], ip[3], body.len(), us
+                                    );
+                                    c.set_fg(0x00E2E8F0);
+                                    let text = core::str::from_utf8(&body).unwrap_or("<BINARIO>");
+                                    for line in text.lines().take(6) {
+                                        let _ = writeln!(c, "  {}", line);
+                                    }
+                                }),
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[CURL] ERRO: {}", e);
+                                }),
+                            }
+                        }
+                        "mt" => {
+                            let switches = sched::run_preemptive_multitask();
+                            fb::with_console(|c| {
+                                c.set_fg(0x004ADE80);
+                                let _ = writeln!(
+                                    c,
+                                    "[SCHED] MULTITAREFA PREEMPTIVA CONCLUIDA ({} TROCAS DE CONTEXTO CR3!)",
+                                    switches
+                                );
                             });
                         }
                         "install" => {

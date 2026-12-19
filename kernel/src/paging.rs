@@ -201,6 +201,46 @@ pub fn map_user_sandbox(code_phys: u64, ring_phys: u64, stack_phys: u64) {
     }
 }
 
+pub fn kernel_pml4() -> u64 {
+    unsafe { *core::ptr::addr_of!(KERNEL_PML4_PHYS) }
+}
+
+/// Cria uma `PML4` isolada para um processo Ring 3: clona o espaço do kernel e cria
+/// `PDPT[64]` (`0x10_0000_0000`) privado apontando para `code_phys`, `data_phys`, `stack_phys`.
+pub fn create_user_pml4(code_phys: u64, data_phys: u64, stack_phys: u64) -> u64 {
+    unsafe {
+        let k_pml4 = *core::ptr::addr_of!(KERNEL_PML4_PHYS);
+        let k_pdpt = *core::ptr::addr_of!(KERNEL_PDPT_PHYS);
+
+        let u_pml4 = mem::alloc_frame().expect("Sem frame User PML4");
+        let u_pdpt = mem::alloc_frame().expect("Sem frame User PDPT");
+        let u_pd = mem::alloc_frame().expect("Sem frame User PD");
+        let u_pt = mem::alloc_frame().expect("Sem frame User PT");
+
+        core::ptr::copy_nonoverlapping(k_pml4 as *const u8, u_pml4 as *mut u8, 4096);
+        core::ptr::copy_nonoverlapping(k_pdpt as *const u8, u_pdpt as *mut u8, 4096);
+        core::ptr::write_bytes(u_pd as *mut u8, 0, 4096);
+        core::ptr::write_bytes(u_pt as *mut u8, 0, 4096);
+
+        let pml4 = u_pml4 as *mut u64;
+        *pml4.add(0) = u_pdpt | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+
+        let pdpt = u_pdpt as *mut u64;
+        *pdpt.add(64) = u_pd | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+
+        let pd = u_pd as *mut u64;
+        *pd.add(0) = u_pt | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+
+        let pt = u_pt as *mut u64;
+        *pt.add(0) = code_phys | PAGE_PRESENT | PAGE_USER;
+        *pt.add(1) = data_phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX;
+        *pt.add(2) = 0; // Guard Page!
+        *pt.add(3) = stack_phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX;
+
+        u_pml4
+    }
+}
+
 /// Mapeia 16 páginas de 4 KB (64 KB) em `0x20_0000_0000` (PDPT[128]) para Snapshotting CoW.
 #[allow(dead_code)]
 pub fn map_cow_region(phys_pages: &[u64; 16]) -> *mut u64 {

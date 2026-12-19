@@ -249,8 +249,13 @@ pub extern "C" fn tao_metal_syscall(num: u64, arg1: u64, arg2: u64) -> u64 {
             }
             if net::tcp_reply_and_close(&kbuf[..n]) { n as u64 } else { u64::MAX }
         }
+        // SYS_RANDOM() -> 64 bits de entropia de hardware (RDRAND)
+        12 => crate::entropy::random_u64(),
         // SYS_EXIT(code)
         60 => unsafe {
+            if crate::sched::is_active() {
+                crate::sched::on_task_exit();
+            }
             *core::ptr::addr_of_mut!(LAST_EXIT_CODE) = arg1;
             *core::ptr::addr_of_mut!(FAULT_OCCURRED) = false;
             metal_return_to_shell()
@@ -263,6 +268,9 @@ pub extern "C" fn tao_metal_syscall(num: u64, arg1: u64, arg2: u64) -> u64 {
 /// mata apenas o processo faltoso e devolve o controle intacto ao Kernel Shell.
 pub fn abort_user_process(vector: u64, rip: u64) -> ! {
     unsafe {
+        if crate::sched::is_active() {
+            crate::sched::on_task_exit();
+        }
         *core::ptr::addr_of_mut!(FAULT_OCCURRED) = true;
         *core::ptr::addr_of_mut!(LAST_FAULT_VEC) = vector;
         *core::ptr::addr_of_mut!(LAST_FAULT_RIP) = rip;
