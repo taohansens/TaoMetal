@@ -10,3 +10,7 @@ Nesta etapa movemos a aplicação HTTP completamente para **Ring 3** ([apps/http
 2. **Serviço HTTP em Ring 3 (`httpd.bin` — 856 bytes)**:
    - Compilado em Rust `no_std` sem `alloc` e gravado no **TaoFS** via `install`.
    - Executado com `run httpd.bin`: responde `HTTP/1.1 200 OK` JSON (`{"service":"httpd.bin","ring":3,"isolated":true,"requests":N}`) direto em `http://localhost:8080`.
+
+## Resultado observado (QEMU + KVM + Browser no Windows)
+- `[EXEC] CARREGANDO 'HTTPD.BIN' DO TAOFS (LBA=200, 856B) -> RING 3...`
+- `[EXEC] 'HTTPD.BIN' ENCERROU COM EXIT_CODE=12` (12 requisições HTTP servidas fora do kernel, encerrado limpo ao pressionar uma tecla).
