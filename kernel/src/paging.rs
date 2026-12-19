@@ -91,6 +91,8 @@ pub fn init(info: &BootInfo, heap_start: u64, heap_size: u64) -> PagingSummary {
         let num_gbs = ((max_addr + 0x3FFF_FFFF) / 0x4000_0000).max(4).min(64);
         let pml4_addr = mem::alloc_frame().expect("Sem frame para PML4");
         let pdpt_addr = mem::alloc_frame().expect("Sem frame para PDPT");
+        core::ptr::write_bytes(pml4_addr as *mut u8, 0, 4096);
+        core::ptr::write_bytes(pdpt_addr as *mut u8, 0, 4096);
 
         let pml4 = pml4_addr as *mut u64;
         let pdpt = pdpt_addr as *mut u64;

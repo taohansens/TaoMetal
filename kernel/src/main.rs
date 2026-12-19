@@ -26,6 +26,7 @@ mod smp;
 mod storage;
 mod taofs;
 mod tsc;
+mod typedfs;
 mod uring;
 mod vmx;
 mod watchdog;
@@ -178,7 +179,7 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
 
     fb::with_console(|c| {
         c.set_fg(0x00FACC15); // Amarelo
-        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'CLEAR', 'REBOOT'");
+        let _ = writeln!(c, "\nDIGITE 'HELP', 'PCI', 'MEM', 'CPU', 'PMU', 'VMX', 'DISK', 'FS', 'MMAP', 'TYPED', 'CLEAR', 'REBOOT'");
     });
     print_prompt();
 
@@ -195,8 +196,49 @@ pub extern "C" fn _start(boot_info_ptr: *const BootInfo) -> ! {
                     match trimmed {
                         "help" => {
                             fb::with_console(|c| {
-                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, MMAP, CLEAR, REBOOT");
+                                let _ = writeln!(c, "COMANDOS: HELP, PCI, MEM, CPU, PMU, VMX, DISK, FS <FORMAT|LS|PUT|GET|ROLLBACK>, MMAP, TYPED, CLEAR, REBOOT");
                             });
+                        }
+                        "typed" => {
+                            let mut prof = match typedfs::load_typed::<typedfs::KernelProfile>("boot_profile.bin") {
+                                Ok((p, _, _)) => p,
+                                Err(_) => {
+                                    let _ = taofs::format();
+                                    let mut label = [0u8; 32];
+                                    let s = b"TAOOS-ZERO-PARSE";
+                                    label[..s.len()].copy_from_slice(s);
+                                    typedfs::KernelProfile {
+                                        boot_count: 0,
+                                        cpu_mhz: tsc::mhz(),
+                                        ram_mb,
+                                        label,
+                                    }
+                                }
+                            };
+                            prof.boot_count += 1;
+                            prof.cpu_mhz = tsc::mhz();
+                            prof.ram_mb = ram_mb;
+
+                            match typedfs::save_typed("boot_profile.bin", &prof) {
+                                Ok((gen, _)) => match typedfs::load_typed::<typedfs::KernelProfile>("boot_profile.bin") {
+                                    Ok((loaded, lba, load_us)) => fb::with_console(|c| {
+                                        c.set_fg(0x004ADE80);
+                                        let _ = writeln!(
+                                            c,
+                                            "[TYPED ZERO-PARSE] {} | BOOT_COUNT={} | GEN={} LBA={} | LOAD={} US",
+                                            loaded.label_str(), loaded.boot_count, gen, lba, load_us
+                                        );
+                                    }),
+                                    Err(e) => fb::with_console(|c| {
+                                        c.set_fg(0x00F87171);
+                                        let _ = writeln!(c, "[TYPED] ERRO LOAD: {}", e);
+                                    }),
+                                },
+                                Err(e) => fb::with_console(|c| {
+                                    c.set_fg(0x00F87171);
+                                    let _ = writeln!(c, "[TYPED] ERRO SAVE: {}", e);
+                                }),
+                            }
                         }
                         "mmap" => {
                             match mmapfs::run_mmap_persistence() {
